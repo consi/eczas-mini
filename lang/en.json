@@ -1,0 +1,890 @@
+{
+ "LANG_NAME": {
+  "text": "English",
+  "note": "Name of this language in the language itself, as shown in the language list."
+ },
+ "DECIMAL": {
+  "text": ".",
+  "note": "Decimal separator used in numbers like 0.4 ms."
+ },
+ "BACK": {
+  "text": "< Back",
+  "note": "First row of every list. Keep the leading '< '."
+ },
+ "HINT_LIST": {
+  "text": "turn: move    press: select    hold: back",
+  "note": "Bottom hint line (small font, max 316 px). Three knob gestures: turn, short press, long press (hold). Items are separated by 4 spaces; keep that."
+ },
+ "NO": {
+  "text": "No",
+  "note": "Button, max 80 px."
+ },
+ "YES": {
+  "text": "Yes",
+  "note": "Button, max 80 px."
+ },
+ "OK": {
+  "text": "OK",
+  "note": "Button, max 80 px (also a key on the on-screen keyboard, there max 44 px)."
+ },
+ "CANCEL": {
+  "text": "Cancel",
+  "note": "Button, max 84 px."
+ },
+ "HINT_CONFIRM": {
+  "text": "turn: choose    press: confirm    hold: back",
+  "note": "Bottom hint line."
+ },
+ "KEY_SPACE": {
+  "text": "space",
+  "note": "Key on the on-screen keyboard, max 56 px. Inserts a space."
+ },
+ "KEY_DEL": {
+  "text": "del",
+  "note": "Key on the on-screen keyboard, max 40 px. Deletes the last character."
+ },
+ "HINT_TEXT": {
+  "text": "turn: move    press: type    hold: cancel",
+  "note": "Bottom hint line of the on-screen keyboard."
+ },
+ "DISCARD_T": {
+  "text": "Discard",
+  "note": "Dialog title."
+ },
+ "DISCARD_Q": {
+  "text": "Discard what you typed?",
+  "note": "Dialog question (medium font). Wraps onto two lines of 300 px each at a space; keep it under about 560 px in total."
+ },
+ "MAXLEN": {
+  "text": "maximum length reached",
+  "note": "Error note on the bottom line."
+ },
+ "MINLEN_FMT": {
+  "text": "needs at least %d characters",
+  "note": "Error note on the bottom line. %d = number."
+ },
+ "HINT_NUM_EDIT": {
+  "text": "turn: change digit    press: done",
+  "note": "Bottom hint line."
+ },
+ "HINT_NUM": {
+  "text": "turn: pick digit    press: edit    hold: cancel",
+  "note": "Bottom hint line."
+ },
+ "HINT_SLIDER": {
+  "text": "turn: adjust    press: save    hold: cancel",
+  "note": "Bottom hint line."
+ },
+ "HINT_IP_EDIT": {
+  "text": "turn: change (spin = x10)    press: done",
+  "note": "Bottom hint line. Spinning the knob fast changes the value in steps of 10."
+ },
+ "HINT_FIELD": {
+  "text": "turn: pick field    press: edit    hold: cancel",
+  "note": "Bottom hint line."
+ },
+ "HINT_NEXT": {
+  "text": "turn: change    press: next",
+  "note": "Bottom hint line."
+ },
+ "HINT_INFO": {
+  "text": "turn: next page    press / hold: back",
+  "note": "Bottom hint line of the status pages."
+ },
+ "LOC_T": {
+  "text": "Locator",
+  "note": "Menu row and page title: the Maidenhead (QTH) locator of the user's location, as used by radio amateurs."
+ },
+ "LOC_SUB": {
+  "text": "Maidenhead, 6 characters",
+  "note": "Right side of the title bar."
+ },
+ "LOC_DIST_FMT": {
+  "text": "%.0f km from the transmitter (Solec Kujawski, JO93DA)",
+  "note": "Small font, max 316 px. %.0f = distance. Solec Kujawski is the transmitter site; JO93DA its locator."
+ },
+ "LOC_TIME_FMT": {
+  "text": "signal travel time %.0f µs",
+  "note": "Small font. Radio propagation delay in microseconds."
+ },
+ "ADC_SWING_FMT": {
+  "text": "ADC swing %d of 4095",
+  "note": "Under the ADC level slider: peak-to-peak range of the analog-to-digital converter input."
+ },
+ "CLIPPING": {
+  "text": "CLIPPING",
+  "note": "Appended to the line above when the input overloads."
+ },
+ "PASSWORD_FMT": {
+  "text": "Password: %.20s",
+  "note": "Title of the password keyboard; %.20s = network name."
+ },
+ "HIDDEN_T": {
+  "text": "Hidden network",
+  "note": "Dialog title."
+ },
+ "HIDDEN_Q_FMT": {
+  "text": "Does \"%.18s\" need a password?",
+  "note": "Dialog question (medium font). Wraps onto two lines of 300 px each at a space; keep it under about 560 px in total. Use plain ASCII double quotes around the name."
+ },
+ "WIFI_NETS": {
+  "text": "WiFi networks",
+  "note": "Page title."
+ },
+ "SCANNING": {
+  "text": "Scanning...",
+  "note": "Large font, shown while scanning for networks."
+ },
+ "OPEN": {
+  "text": "open",
+  "note": "Value on a network row: network without password."
+ },
+ "SCAN_AGAIN": {
+  "text": "Scan again",
+  "note": "List row."
+ },
+ "HIDDEN_ROW": {
+  "text": "Hidden network...",
+  "note": "List row: enter a network name by hand."
+ },
+ "SSID_T": {
+  "text": "Network name (SSID)",
+  "note": "Keyboard title."
+ },
+ "STATUS": {
+  "text": "Status",
+  "note": "Row label."
+ },
+ "NETWORK": {
+  "text": "Network",
+  "note": "Row label: the WiFi network name."
+ },
+ "CHOOSE": {
+  "text": "choose...",
+  "note": "Value when no network is chosen yet."
+ },
+ "CHANGE_PW": {
+  "text": "Change password",
+  "note": "List row."
+ },
+ "ADDRESS": {
+  "text": "Address",
+  "note": "Row label: how the IP address is obtained."
+ },
+ "DHCP_AUTO": {
+  "text": "automatic (DHCP)",
+  "note": "Row value."
+ },
+ "STATIC": {
+  "text": "static",
+  "note": "Row value: fixed IP address set by hand."
+ },
+ "IP": {
+  "text": "IP address",
+  "note": "Row label / page title."
+ },
+ "MASK": {
+  "text": "Netmask",
+  "note": "Row label / page title."
+ },
+ "GW": {
+  "text": "Gateway",
+  "note": "Row label / page title."
+ },
+ "DNS": {
+  "text": "DNS server",
+  "note": "Row label / page title."
+ },
+ "PSAVE": {
+  "text": "Power save",
+  "note": "Row label: WiFi power saving."
+ },
+ "PSAVE_ON": {
+  "text": "on (slow NTP)",
+  "note": "Row value: power saving on makes the NTP time server answer slowly."
+ },
+ "PSAVE_OFF": {
+  "text": "off (fast NTP)",
+  "note": "Row value."
+ },
+ "FORGET": {
+  "text": "Forget this network",
+  "note": "List row."
+ },
+ "FORGET_Q_FMT": {
+  "text": "Forget \"%.24s\"?",
+  "note": "Dialog question (medium font). Wraps onto two lines of 300 px each at a space; keep it under about 560 px in total. Use plain ASCII double quotes around the name."
+ },
+ "WIFI_T": {
+  "text": "WiFi",
+  "note": "Dialog title."
+ },
+ "WS_CONNECTED": {
+  "text": "connected",
+  "note": "WiFi state."
+ },
+ "WS_CONNECTING": {
+  "text": "connecting...",
+  "note": "WiFi state."
+ },
+ "WS_FAILED": {
+  "text": "failed, retrying",
+  "note": "WiFi state."
+ },
+ "WS_IDLE": {
+  "text": "idle",
+  "note": "WiFi state."
+ },
+ "WS_NOTSET": {
+  "text": "not set up",
+  "note": "WiFi state: no network configured."
+ },
+ "SELECTED": {
+  "text": "selected",
+  "note": "Value on the currently chosen row of a list (time zone, language)."
+ },
+ "SOUND_ROW": {
+  "text": "Sound test & volume",
+  "note": "List row."
+ },
+ "VOLUME_FMT": {
+  "text": "volume %d",
+  "note": "Row value and large text on the sound test screen; %d = 1..10."
+ },
+ "ON": {
+  "text": "ON",
+  "note": "Alarm switched on (row value, upper case for emphasis)."
+ },
+ "OFF": {
+  "text": "off",
+  "note": "Alarm switched off (row value)."
+ },
+ "ALARM": {
+  "text": "Alarm",
+  "note": "Row label (the on/off switch of one alarm)."
+ },
+ "TIME": {
+  "text": "Time",
+  "note": "Row label: time of the alarm."
+ },
+ "REPEAT": {
+  "text": "Repeat",
+  "note": "Row label."
+ },
+ "REPEAT_0": {
+  "text": "every day",
+  "note": "Alarm repeat value."
+ },
+ "REPEAT_1": {
+  "text": "Mon-Fri",
+  "note": "Alarm repeat value: working days. Use the usual short weekday names."
+ },
+ "REPEAT_2": {
+  "text": "Sat-Sun",
+  "note": "Alarm repeat value: weekend."
+ },
+ "REPEAT_3": {
+  "text": "once",
+  "note": "Alarm repeat value."
+ },
+ "ALARM_TIME_T": {
+  "text": "Alarm time",
+  "note": "Page title."
+ },
+ "RING_TEST": {
+  "text": "SOUND TEST",
+  "note": "Large font, upper case, full-screen while the test sound plays, max 300 px."
+ },
+ "RING_ALARM": {
+  "text": "ALARM",
+  "note": "Large font, upper case, full-screen while an alarm rings."
+ },
+ "RING_TURN": {
+  "text": "turn the knob to change it",
+  "note": "Medium font, under the volume."
+ },
+ "RING_STOP": {
+  "text": "press the knob to stop",
+  "note": "LARGE font, max 310 px - keep it short."
+ },
+ "SETTINGS": {
+  "text": "Settings",
+  "note": "Page title."
+ },
+ "M_WIFI": {
+  "text": "WiFi & network",
+  "note": "Menu row, max 150 px."
+ },
+ "LOC_VAL_FMT": {
+  "text": "%s   %.0f km",
+  "note": "Row value: locator and distance."
+ },
+ "M_CAL": {
+  "text": "Device calibration",
+  "note": "Menu row and page title: fixed signal delay of this device, in microseconds."
+ },
+ "US_FMT": {
+  "text": "%ld µs",
+  "note": "Value in microseconds."
+ },
+ "M_ROT": {
+  "text": "Screen rotation",
+  "note": "Menu row."
+ },
+ "ROT_FMT": {
+  "text": "%d°",
+  "note": "Row value: 0 or 180 degrees."
+ },
+ "ROT_PORTRAIT_FMT": {
+  "text": "%d° (upright clock)",
+  "note": "Row value for 90 and 270 degrees: the clock is shown in portrait orientation."
+ },
+ "M_VOL": {
+  "text": "ADC level",
+  "note": "Menu row: input level of the analog-to-digital converter."
+ },
+ "VOL_T": {
+  "text": "ADC level (SI4732 volume)",
+  "note": "Page title; SI4732 is the receiver chip."
+ },
+ "M_BL": {
+  "text": "Backlight",
+  "note": "Menu row and page title: display brightness."
+ },
+ "M_ALARMS": {
+  "text": "Alarms",
+  "note": "Menu row and page title."
+ },
+ "ALARMS_ON_FMT": {
+  "text": "%d on",
+  "note": "Row value: number of alarms switched on."
+ },
+ "M_ZONE": {
+  "text": "Time zone",
+  "note": "Menu row and page title."
+ },
+ "M_LANG": {
+  "text": "Language",
+  "note": "Menu row and page title."
+ },
+ "M_INFO": {
+  "text": "Status & about",
+  "note": "Menu row."
+ },
+ "M_RESTART": {
+  "text": "Restart",
+  "note": "Menu row and dialog title."
+ },
+ "M_FLASH": {
+  "text": "Firmware update mode",
+  "note": "Menu row."
+ },
+ "RESTART_Q": {
+  "text": "Restart the receiver?",
+  "note": "Dialog question (medium font). Wraps onto two lines of 300 px each at a space; keep it under about 560 px in total."
+ },
+ "FLASH_T": {
+  "text": "Firmware update",
+  "note": "Dialog/page title."
+ },
+ "FLASH_Q": {
+  "text": "Reboot into the USB bootloader?",
+  "note": "Dialog question (medium font). Wraps onto two lines of 300 px each at a space; keep it under about 560 px in total."
+ },
+ "I_RX": {
+  "text": "Receiver",
+  "note": "Status page title."
+ },
+ "I_CLOCK": {
+  "text": "Clock & outputs",
+  "note": "Status page title."
+ },
+ "I_NET": {
+  "text": "Network",
+  "note": "Status page title."
+ },
+ "I_SYS": {
+  "text": "System",
+  "note": "Status page title."
+ },
+ "I_ABOUT": {
+  "text": "About",
+  "note": "Status page title."
+ },
+ "IL_SIGNAL": {
+  "text": "Signal",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "IL_TONE": {
+  "text": "Carrier tone",
+  "note": "Status page label, left column, max 106 px. The audio tone the 225 kHz carrier produces in the receiver."
+ },
+ "IL_LOCK": {
+  "text": "Carrier lock",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "LOCK_FMT": {
+  "text": "%d %%   searches %s",
+  "note": "Status page value, right column, max 198 px with typical numbers. Lock quality in percent, then how many carrier searches ran."
+ },
+ "IL_FRAMES": {
+  "text": "Time frames",
+  "note": "Status page label, left column, max 106 px. Time-code frames of the e-Czas signal."
+ },
+ "FRAMES_FMT": {
+  "text": "%s decoded, %s aided",
+  "note": "Status page value, right column, max 198 px with typical numbers. Two counters: frames fully decoded, and frames too noisy to decode but recognised by comparing with the predicted content ('aided')."
+ },
+ "IL_LOST": {
+  "text": "Lost to noise",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "LOST_FMT": {
+  "text": "%s   other bursts %s",
+  "note": "Status page value, right column, max 198 px with typical numbers. Counter of lost frames, then counter of other data bursts on the carrier."
+ },
+ "IL_LASTDEC": {
+  "text": "Last decoded",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "LASTDEC_FMT": {
+  "text": "%.0f°  margin %.0f dB  RS %d",
+  "note": "Status page value, right column, max 198 px with typical numbers. Phase swing in degrees, decision margin in dB, RS = Reed-Solomon corrections (keep 'RS')."
+ },
+ "IL_LASTAID": {
+  "text": "Last aided",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "MATCH_FMT": {
+  "text": "match %d %%",
+  "note": "Status page value, right column, max 198 px with typical numbers. How well the frame matched the prediction."
+ },
+ "IL_STATE": {
+  "text": "State",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "STATE_AGE_FMT": {
+  "text": "%s, frame %s ago",
+  "note": "Status page value, right column, max 198 px with typical numbers. State name, then age of the last frame, e.g. 'LOCKED, frame 9 s ago'."
+ },
+ "IL_ACC": {
+  "text": "Accuracy",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "ACC_FMT": {
+  "text": "about ±%s",
+  "note": "Status page value, right column, max 198 px with typical numbers. Estimated clock accuracy, e.g. 'about ±0.4 ms'."
+ },
+ "IL_CORR": {
+  "text": "Last correction",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "CORR_FMT": {
+  "text": "%+ld µs   steps %s",
+  "note": "Status page value, right column, max 198 px with typical numbers. Last clock correction, then number of clock steps (jumps)."
+ },
+ "IL_XTAL": {
+  "text": "Crystal",
+  "note": "Status page label, left column, max 106 px. Quartz crystal frequency error."
+ },
+ "IL_DELAY": {
+  "text": "Delay",
+  "note": "Status page label, left column, max 106 px. Total signal delay."
+ },
+ "IL_PPS": {
+  "text": "PPS pulses",
+  "note": "Status page label, left column, max 106 px. Pulse-per-second output."
+ },
+ "PPS_FMT": {
+  "text": "%s   edge %+ld µs",
+  "note": "Status page value, right column, max 198 px with typical numbers. Counter, then timing error of the last pulse edge."
+ },
+ "NTP_FMT": {
+  "text": "%s served of %s",
+  "note": "Status page value, right column, max 198 px with typical numbers. NTP requests answered, of requests received."
+ },
+ "CONN_FMT": {
+  "text": "connected, %d dBm",
+  "note": "Status page value, right column, max 198 px with typical numbers."
+ },
+ "IL_FW": {
+  "text": "Firmware",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "FW_FMT": {
+  "text": "%s  built %s",
+  "note": "Status page value, right column, max 198 px with typical numbers. Version, then build date."
+ },
+ "IL_FLAGS": {
+  "text": "Frame flags",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "IL_MEM": {
+  "text": "Free memory",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "IL_ADC": {
+  "text": "ADC range",
+  "note": "Status page label, left column, max 106 px."
+ },
+ "ADC_FMT": {
+  "text": "%d..%d   refused %s",
+  "note": "Status page value, right column, max 198 px with typical numbers. Min..max of the converter, then count of refused conversions."
+ },
+ "IL_UPTIME": {
+  "text": "Uptime",
+  "note": "Status page label, left column, max 106 px. Time since power-on."
+ },
+ "ABOUT_SUB": {
+  "text": "e-Czas 225 kHz time receiver",
+  "note": "About page, medium font. e-Czas is the name of the Polish time signal: do not translate it."
+ },
+ "SYNCED_FMT": {
+  "text": "synced %s ago",
+  "note": "Main screen, medium font, max 150 px with e.g. '12 min'. %s = age like '8 s' or '3 min'."
+ },
+ "H_PROV1": {
+  "text": "first frame received",
+  "note": "Main screen, portrait layout, medium font, one line, max 160 px."
+ },
+ "H_PROV2": {
+  "text": "waiting for a second",
+  "note": "Main screen, portrait layout, medium font, one line, max 160 px. Continues the line above."
+ },
+ "H_PROVW": {
+  "text": "waiting for a second frame",
+  "note": "Main screen, landscape layout, medium font, shown right of the state badge, max 190 px."
+ },
+ "H_ACQ1": {
+  "text": "carrier found",
+  "note": "Main screen, portrait layout, medium font, one line, max 160 px."
+ },
+ "H_ACQ2": {
+  "text": "waiting for a time frame",
+  "note": "Main screen, portrait layout, medium font, one line, max 160 px. Also used in the landscape layout (Main screen, landscape layout, medium font, shown right of the state badge, max 190 px.)"
+ },
+ "H_SRCH1": {
+  "text": "looking for",
+  "note": "Main screen, portrait layout, medium font, one line, max 160 px."
+ },
+ "H_SRCH2": {
+  "text": "the 225 kHz carrier",
+  "note": "Main screen, portrait layout, medium font, one line, max 160 px. Continues the line above."
+ },
+ "H_SRCHW": {
+  "text": "looking for the carrier",
+  "note": "Main screen, landscape layout, medium font, shown right of the state badge, max 190 px."
+ },
+ "WIFI_STATE_FMT": {
+  "text": "WiFi %s",
+  "note": "Main screen top line, small font; %s = WiFi state (connecting..., failed, retrying, idle)."
+ },
+ "WIFI_OFF": {
+  "text": "WiFi off",
+  "note": "Main screen top line."
+ },
+ "ALARM_AT_FMT": {
+  "text": "alarm %s",
+  "note": "Main screen: next alarm, %s = time like 07:00."
+ },
+ "SIGNAL_FMT": {
+  "text": "signal %s",
+  "note": "Main screen landscape, medium font: %s = signal quality word. Together max 150 px."
+ },
+ "TX_KM_FMT": {
+  "text": "transmitter %.0f km",
+  "note": "Main screen landscape, medium font, max 140 px: distance to the transmitter."
+ },
+ "KM_FROM_TX_FMT": {
+  "text": "%.0f km from transmitter",
+  "note": "Main screen portrait, medium font, max 160 px."
+ },
+ "AGO_30": {
+  "text": "30 min ago",
+  "note": "Left end of the reception history graph, small font."
+ },
+ "AGO_15": {
+  "text": "15 min ago",
+  "note": "Same, portrait layout."
+ },
+ "FRAMES_RX": {
+  "text": "time frames received",
+  "note": "Caption under the reception history graph, small font, max 170 px."
+ },
+ "NOW": {
+  "text": "now",
+  "note": "Right end of the graph."
+ },
+ "Q_0": {
+  "text": "no signal",
+  "note": "Signal quality word (lower case). Always shown on its own (never after SIGNAL_FMT), so write the full phrase \"no signal\"."
+ },
+ "Q_1": {
+  "text": "carrier only",
+  "note": "Signal quality word (lower case). The carrier is received but no time frames."
+ },
+ "Q_2": {
+  "text": "weak",
+  "note": "Signal quality word (lower case)."
+ },
+ "Q_3": {
+  "text": "fair",
+  "note": "Signal quality word (lower case)."
+ },
+ "Q_4": {
+  "text": "good",
+  "note": "Signal quality word (lower case)."
+ },
+ "Q_5": {
+  "text": "excellent",
+  "note": "Signal quality word (lower case)."
+ },
+ "FOUND_FMT": {
+  "text": "%d found",
+  "note": "Title bar right: number of WiFi networks found."
+ },
+ "NEED_LOCK": {
+  "text": "need time lock",
+  "note": "Title bar right on the alarms page: alarms cannot fire until the clock is synchronised."
+ },
+ "ALARM_N_FMT": {
+  "text": "Alarm %d",
+  "note": "Page title."
+ },
+ "BOOT_HOLD": {
+  "text": "Keep holding the knob for",
+  "note": "Shown at power-on while the knob is held; continues on the next line."
+ },
+ "BOOT_MODE": {
+  "text": "USB bootloader mode",
+  "note": "Large font, max 310 px."
+ },
+ "BOOT_DONE": {
+  "text": "Bootloader mode.",
+  "note": "Large font."
+ },
+ "BOOT_FLASH": {
+  "text": "Flash over USB, then power cycle.",
+  "note": "Medium font, max 310 px."
+ },
+ "AGE_S_FMT": {
+  "text": "%lu s",
+  "note": "Age/duration with unit, %lu = number. Use the usual unit abbreviation. Seconds."
+ },
+ "AGE_MIN_FMT": {
+  "text": "%lu min",
+  "note": "Age/duration with unit, %lu = number. Use the usual unit abbreviation. Minutes."
+ },
+ "AGE_H_FMT": {
+  "text": "%lu h",
+  "note": "Age/duration with unit, %lu = number. Use the usual unit abbreviation. Hours."
+ },
+ "AGE_D_FMT": {
+  "text": "%lu d",
+  "note": "Age/duration with unit, %lu = number. Use the usual unit abbreviation. Days."
+ },
+ "MS_FMT": {
+  "text": "%s ms",
+  "note": "Milliseconds; %s = number."
+ },
+ "S_FMT": {
+  "text": "%s s",
+  "note": "Seconds; %s = number."
+ },
+ "Z_CE": {
+  "text": "Central Europe (Warsaw)",
+  "note": "Time zone list entry, max 200 px."
+ },
+ "Z_WE": {
+  "text": "Western Europe (London)",
+  "note": "Time zone list entry, max 200 px."
+ },
+ "Z_EE": {
+  "text": "Eastern Europe (Kyiv)",
+  "note": "Time zone list entry, max 200 px."
+ },
+ "Z_US_E": {
+  "text": "US Eastern",
+  "note": "Time zone list entry, max 200 px."
+ },
+ "Z_US_C": {
+  "text": "US Central",
+  "note": "Time zone list entry, max 200 px."
+ },
+ "Z_US_M": {
+  "text": "US Mountain",
+  "note": "Time zone list entry, max 200 px."
+ },
+ "Z_US_P": {
+  "text": "US Pacific",
+  "note": "Time zone list entry, max 200 px."
+ },
+ "Z_INDIA": {
+  "text": "UTC+5:30 (India)",
+  "note": "Time zone list entry, max 200 px."
+ },
+ "DAY_0": {
+  "text": "Sunday",
+  "note": "Weekday name as written in a date line (capitalise as your language does mid-sentence/at the start of a date)."
+ },
+ "DAY_1": {
+  "text": "Monday",
+  "note": "Weekday name as written in a date line (capitalise as your language does mid-sentence/at the start of a date)."
+ },
+ "DAY_2": {
+  "text": "Tuesday",
+  "note": "Weekday name as written in a date line (capitalise as your language does mid-sentence/at the start of a date)."
+ },
+ "DAY_3": {
+  "text": "Wednesday",
+  "note": "Weekday name as written in a date line (capitalise as your language does mid-sentence/at the start of a date)."
+ },
+ "DAY_4": {
+  "text": "Thursday",
+  "note": "Weekday name as written in a date line (capitalise as your language does mid-sentence/at the start of a date)."
+ },
+ "DAY_5": {
+  "text": "Friday",
+  "note": "Weekday name as written in a date line (capitalise as your language does mid-sentence/at the start of a date)."
+ },
+ "DAY_6": {
+  "text": "Saturday",
+  "note": "Weekday name as written in a date line (capitalise as your language does mid-sentence/at the start of a date)."
+ },
+ "DAYS_0": {
+  "text": "Sun",
+  "note": "Short weekday name (2-3 letters, usual abbreviation)."
+ },
+ "DAYS_1": {
+  "text": "Mon",
+  "note": "Short weekday name (2-3 letters, usual abbreviation)."
+ },
+ "DAYS_2": {
+  "text": "Tue",
+  "note": "Short weekday name (2-3 letters, usual abbreviation)."
+ },
+ "DAYS_3": {
+  "text": "Wed",
+  "note": "Short weekday name (2-3 letters, usual abbreviation)."
+ },
+ "DAYS_4": {
+  "text": "Thu",
+  "note": "Short weekday name (2-3 letters, usual abbreviation)."
+ },
+ "DAYS_5": {
+  "text": "Fri",
+  "note": "Short weekday name (2-3 letters, usual abbreviation)."
+ },
+ "DAYS_6": {
+  "text": "Sat",
+  "note": "Short weekday name (2-3 letters, usual abbreviation)."
+ },
+ "MON_0": {
+  "text": "January",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_1": {
+  "text": "February",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_2": {
+  "text": "March",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_3": {
+  "text": "April",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_4": {
+  "text": "May",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_5": {
+  "text": "June",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_6": {
+  "text": "July",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_7": {
+  "text": "August",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_8": {
+  "text": "September",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_9": {
+  "text": "October",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_10": {
+  "text": "November",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MON_11": {
+  "text": "December",
+  "note": "Month name in the form used inside a date (e.g. genitive in Slavic and Baltic languages)."
+ },
+ "MONS_0": {
+  "text": "Jan",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_1": {
+  "text": "Feb",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_2": {
+  "text": "Mar",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_3": {
+  "text": "Apr",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_4": {
+  "text": "May",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_5": {
+  "text": "Jun",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_6": {
+  "text": "Jul",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_7": {
+  "text": "Aug",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_8": {
+  "text": "Sep",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_9": {
+  "text": "Oct",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_10": {
+  "text": "Nov",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "MONS_11": {
+  "text": "Dec",
+  "note": "Short month name as used inside a date (usual abbreviation; roman numerals or numbers are not wanted)."
+ },
+ "DATE_LONG": {
+  "text": "{W} {D} {M} {Y}",
+  "note": "Long date, landscape main screen, medium font, max 250 px for the longest weekday+month. Tokens: {W} weekday, {D} day number, {M} month, {Y} year. Arrange and punctuate as your language writes dates."
+ },
+ "DATE_SHORT": {
+  "text": "{w} {D} {m} {Y}",
+  "note": "Short date, portrait main screen, medium font, max 160 px. Tokens: {w} short weekday, {D} day, {m} short month, {Y} year."
+ },
+ "M_THEME": {
+  "text": "Colour scheme",
+  "note": "Menu row and page title, max 150 px. The scheme names themselves (Monokai, Nord...) are proper names and stay as they are."
+ }
+}

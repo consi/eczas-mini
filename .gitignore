@@ -1,0 +1,16 @@
+# build output (arduino-cli compile -e, host tests)
+build/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# screenshots produced by tools/remote.py
+*.png
+
+# editors, OS, tooling
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

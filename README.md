@@ -1,6 +1,6 @@
 # eczas-mini
 
-Firmware for the ATS-Mini radio (ESP32-S3 and SI4732). The radio receives the
+Firmware for the [ATS-Mini](https://allegro.pl/listing?string=ats-mini%20v4%20dsp%20fm%20am%20ssb) radio (ESP32-S3 and SI4732). The radio receives the
 Polish e-Czas time signal on 225 kHz and becomes a clock and a time source.
 
 Marek Wajdzik SP9UP, 2026.

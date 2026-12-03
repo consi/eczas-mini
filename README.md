@@ -107,6 +107,9 @@ The server reports stratum 1 when the clock is synchronized. It reports "not syn
 The total delay is the device calibration plus the signal travel time.
 The radio calculates the travel time from the locator. The transmitter is in Solec Kujawski (JO93DA).
 
+The procedure below is a "poor man's calibration". It compares the radio with NTP servers through the network and USB, and the result is not accurate.
+If you have a better time source, use it as the reference.
+
 To measure the device calibration:
 
 1. Wait for the state `LOCKED`.
@@ -124,8 +127,6 @@ To change or add a text:
 1. Edit the JSON files.
 2. Run `make strings`. This checks the texts and writes `src/Strings.h` and `src/Strings.cpp`.
 3. Run `make uitest`.
-
-Do not translate technical terms (ADC, PPS, NTP, firmware and others). `make strings` rejects a translation that changes them.
 
 ## Tests
 

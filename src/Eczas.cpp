@@ -268,7 +268,7 @@ Stats stats() {
   s.lastMatch = lastMatch;
   s.marginDb = marginDb;
   s.toneHz = demod.toneHz();
-  s.tonePeakDb = demod.tonePeakDb();
+  s.snrDb = demod.snrDb();
   s.coherence = demod.coherence();
   s.retunes = demod.retunes();
   s.signalAgeS = seenSignal ? (millis() - lastSignalMs) / 1000 : UINT32_MAX;

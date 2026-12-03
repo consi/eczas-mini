@@ -21,6 +21,7 @@
 #include "src/WifiMgr.h"
 #include "src/NtpServer.h"
 #include "src/Ui.h"
+#include "src/Battery.h"
 
 bool radioOk = false;
 
@@ -38,6 +39,7 @@ void setup() {
 }
 
 void loop() {
+  battery::tick();
   ui::tick();
   delay(5);
 }

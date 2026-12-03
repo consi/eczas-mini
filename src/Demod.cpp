@@ -13,6 +13,7 @@ namespace {
 constexpr float kFs = 6000.0f;      // input sample rate
 constexpr float kDeg = 57.29577951f;
 constexpr float kToneLoHz = 500.0f, kToneHiHz = 1500.0f;
+constexpr float kNoiseHz = 200.0f;  // noise is measured this far from the carrier
 
 // H2: 10-tap LP (sinc*Hamming, 100 Hz @ 500 Hz), spec sec. 4.4 step 5
 const float kH2[10] = {
@@ -38,7 +39,14 @@ Demod::Demod() {
     h1_[k] = sincf(2.0f * 50.0f / kFs * (k - 59.5f)) * (0.54f - 0.46f * cosf(2.0f * (float)M_PI * k / 119.0f));
     sum += h1_[k];
   }
-  for (int k = 0; k < 120; k++) h1_[k] /= sum;
+  float sum2 = 0.0f;
+  for (int k = 0; k < 120; k++) {
+    h1_[k] /= sum;
+    sum2 += h1_[k] * h1_[k];
+    h1c_[k] = h1_[k] * cosf(2.0f * (float)M_PI * kNoiseHz / kFs * k);
+    h1s_[k] = h1_[k] * sinf(2.0f * (float)M_PI * kNoiseHz / kFs * k);
+  }
+  snrScale_ = sum2 * kFs / 50.0f;
   begin();
 }
 
@@ -49,6 +57,14 @@ void Demod::begin() {
   state_ = TUNE;
   tuneFill_ = 0;
   reset();
+}
+
+float Demod::snrDb() const {
+  float n = pLo_ < pHi_ ? pLo_ : pHi_;
+  if (n <= 0.0f) return 0.0f;
+  float r = (pSig_ - n) / n * snrScale_;
+  if (r < 0.01f) r = 0.01f; // no carrier: the difference is just estimation noise
+  return 10.0f * log10f(r);
 }
 
 void Demod::reacquire(bool nextCandidate) {
@@ -164,7 +180,6 @@ void Demod::findTone() {
   if (candN_ > 0) {
     candIdx_ = advance_ ? (candIdx_ + 1) % candN_ : 0;
     f0_ = candHz_[candIdx_];
-    toneDb_ = candDb_[candIdx_];
   }
   advance_ = false;
   state_ = RUN;
@@ -185,11 +200,24 @@ void Demod::sample(float x, uint64_t n) {
   if (++dec_ < 12) return;
   dec_ = 0;
   float ar = 0.0f, ai = 0.0f;
+  float cr = 0.0f, ci = 0.0f, sr = 0.0f, si = 0.0f; // the noise channels' sums
   int k = (xHead_ + 119) % 120; // newest first
   for (int t = 0; t < 120; t++) {
     ar += h1_[t] * xr_[k];
     ai += h1_[t] * xi_[k];
+    cr += h1c_[t] * xr_[k];
+    ci += h1c_[t] * xi_[k];
+    sr += h1s_[t] * xr_[k];
+    si += h1s_[t] * xi_[k];
     k = (k + 119) % 120;
+  }
+  // 2a. signal-to-noise: power in the channel and kNoiseHz below and above it
+  {
+    const float a = 1.0f / 1024.0f;
+    float lr = cr - si, li = sr + ci, hr = cr + si, hi = ci - sr;
+    pSig_ += (ar * ar + ai * ai - pSig_) * a;
+    pLo_ += (lr * lr + li * li - pLo_) * a;
+    pHi_ += (hr * hr + hi * hi - pHi_) * a;
   }
 
   uint32_t m = m_++;

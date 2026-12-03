@@ -1,5 +1,6 @@
 #include "Ui.h"
 #include "Alarm.h"
+#include "Battery.h"
 #include "Board.h"
 #include "Capture.h"
 #include "Discipline.h"
@@ -38,7 +39,7 @@ void uiFitHook(const char *s, int w, int maxW);
 namespace ui {
 namespace {
 
-#define ECZAS_VERSION "0.4.0"
+#define ECZAS_VERSION "0.4.1"
 
 TFT_eSPI tft;
 TFT_eSprite spr(&tft);
@@ -1417,7 +1418,7 @@ void drawInfo() {
     char n1[24], n2[24];
     snprintf(v, sizeof(v), "%s", T(S_Q_0 + eczas::quality()));
     infoLine(T(S_IL_SIGNAL), v);
-    { char hz[16]; fmtDec(hz, sizeof(hz), es.toneHz, 2); snprintf(v, sizeof(v), "%s Hz  (%.0f dB)", hz, es.tonePeakDb); }
+    { char hz[16]; fmtDec(hz, sizeof(hz), es.toneHz, 2); snprintf(v, sizeof(v), "%s Hz  (%.0f dB SNR)", hz, es.snrDb); }
     infoLine(T(S_IL_TONE), v);
     fmtCount(n1, sizeof(n1), es.retunes);
     snprintf(v, sizeof(v), T(S_LOCK_FMT), (int)(es.coherence * 100.0f + 0.5f), n1);
@@ -1610,11 +1611,27 @@ void ppsDot(int x, int y) {
   else g->drawCircle(x, y, 3, kFaint);
 }
 
+// Battery, right edge at xr: charge in quarters, or a lightning bolt on USB power.
+void drawBattery(int xr, int y) {
+  int x = xr - 20;
+  g->drawRoundRect(x, y, 18, 9, 2, kDim);
+  g->fillRect(x + 18, y + 3, 2, 3, kDim);
+  if (battery::external()) {
+    g->fillRect(x + 2, y + 2, 14, 5, kGreen);
+    static const uint8_t bolt[7][2] = {{10, 2}, {9, 2}, {8, 2}, {6, 6}, {8, 2}, {7, 2}, {6, 2}}; // x, width per row
+    for (int r = 0; r < 7; r++) g->drawFastHLine(x + bolt[r][0], y + 1 + r, bolt[r][1], kBg);
+  } else {
+    int lv = battery::level();
+    g->fillRect(x + 2, y + 2, lv == 3 ? 14 : 3 + 4 * lv, 5, lv ? kGreen : kRed);
+  }
+}
+
 void drawHomeLandscape(const HomeState &h) {
   char buf[128];
-  // top line: network on the left, next alarm and the PPS lamp on the right
+  // top line: network on the left, next alarm, battery and the PPS lamp on the right
   drawNetLine();
-  if (h.alarm[0]) { snprintf(buf, sizeof(buf), T(S_ALARM_AT_FMT), h.alarm); text(buf, kW - 16, 3, 1, kAmber, kBg, TR_DATUM); }
+  if (h.alarm[0]) { snprintf(buf, sizeof(buf), T(S_ALARM_AT_FMT), h.alarm); text(buf, kW - 42, 3, 1, kAmber, kBg, TR_DATUM); }
+  drawBattery(kW - 14, 2);
   ppsDot(kW - 6, 6);
 
   // the time
@@ -1654,6 +1671,7 @@ void drawHomePortrait(const HomeState &h) {
   const int w = kH, cx = kH / 2; // 170 wide, 320 tall
   char buf[128];
   drawNetLine();
+  drawBattery(w - 14, 2);
   ppsDot(w - 6, 6);
 
   // the time: hours and minutes large, seconds below

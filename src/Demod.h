@@ -76,7 +76,11 @@ public:
   float coherence() const { return coh_; }     // |mean differential phasor|^2, 0..1
   uint32_t retunes() const { return retunes_; } // FFT searches run so far
   float toneHz() const { return f0_; }
-  float tonePeakDb() const { return toneDb_; } // peak vs. mean of the search band
+  // Live carrier-to-noise ratio in dB, noise taken in 50 Hz (the bit rate). The
+  // carrier is the power in the channel filter, the noise is what the same
+  // filter passes 200 Hz to either side of it (the quieter side, so that one
+  // interference line does not count as noise). Averaged over about 2 s.
+  float snrDb() const;
 
 private:
   enum State : uint8_t { TUNE, RUN };
@@ -87,7 +91,6 @@ private:
   float tuneBuf_[kTuneN];
   int tuneFill_ = 0;
   float f0_ = 1000.0f;
-  float toneDb_ = 0.0f;
 
   // tone tracking
   static constexpr int kCand = 4;
@@ -105,6 +108,9 @@ private:
   // mixer / H1 (per 6 kHz input sample)
   float phase_ = 0.0f, phaseStep_ = 0.0f;
   float h1_[120];
+  float h1c_[120], h1s_[120]; // H1 moved by kNoiseHz: the noise channels
+  float snrScale_ = 1.0f;     // H1 noise bandwidth / 50 Hz
+  float pSig_ = 0.0f, pLo_ = 0.0f, pHi_ = 0.0f; // mean power: channel, noise below, noise above
   float xr_[120], xi_[120]; // mixer output ring
   int xHead_ = 0;
   int dec_ = 0;             // decimation counter 0..11

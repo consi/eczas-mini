@@ -42,7 +42,7 @@ struct Stats {
   float lastMatch;      // correlation of the last aided frame with its prediction, 0..1
   float marginDb;       // decision margin of the last decoded frames
   float toneHz;
-  float tonePeakDb;
+  float snrDb;          // live carrier-to-noise ratio, noise in 50 Hz
   float coherence;      // carrier coherence 0..1 (near 1 = clean carrier)
   uint32_t retunes;     // tone searches so far
   uint32_t signalAgeS;  // seconds since a frame passed sync+marker (UINT32_MAX = never)

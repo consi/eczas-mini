@@ -157,6 +157,7 @@ struct DemodRun {
   int frames = 0;
   int wrongTime = 0;
   int specFrames = 0;   // decoded from the spec's threshold decisions alone
+  float snrDb = 0;      // the demodulator's own reading near the end of the transmission
   int aided = 0;        // slots where the known-frame search found its frame
   int aidedFalse = 0;   // ... found one in the RSM slot (must stay 0)
   std::vector<double> aidedErr; // its timing error, in 6 kHz samples
@@ -273,6 +274,7 @@ static DemodRun runSynth(double snrDb, double toneHz, int nFrames, uint32_t epoc
     }
     demod.process(sig.data() + pos, chunk, pos);
     pos += chunk;
+    if (pos <= (size_t)(guard + slots * slot)) res.snrDb = demod.snrDb();
   }
   CHECK(demod.tuned(), "demod did not tune");
   double endHz = toneHz + driftHzPerS * total / fs;
@@ -296,8 +298,9 @@ static void testDemod() {
     for (auto d : r.peakDelay) mean += d;
     if (!r.peakDelay.empty()) mean /= r.peakDelay.size();
     CHECK(r.frames >= r.specFrames, "SNR %.0f dB: coherent %d < threshold decisions %d", c.snr, r.frames, r.specFrames);
-    printf("  SNR %4.1f dB: %2d/20 frames (threshold decisions %2d, spec %2d), wrong %d, peak delay %.1f samples (%.1f ms)\n",
-           c.snr, r.frames, r.specFrames, c.want, r.wrongTime, mean, mean / 6.0);
+    CHECK(fabs(r.snrDb - c.snr) < 2.0, "SNR %.0f dB: measured as %.1f dB", c.snr, r.snrDb);
+    printf("  SNR %4.1f dB: %2d/20 frames (threshold decisions %2d, spec %2d), wrong %d, peak delay %.1f samples (%.1f ms), measured %.1f dB\n",
+           c.snr, r.frames, r.specFrames, c.want, r.wrongTime, mean, mean / 6.0, r.snrDb);
     if (c.snr == 25 && !r.peakDelay.empty()) {
       // spec: 558 ms from bit-0 boundary to the bit-26 sample = 3348 samples
       CHECK(fabs(mean - 228.0) < 12.0, "peak delay %.1f samples, want ~228 (38 ms)", mean);

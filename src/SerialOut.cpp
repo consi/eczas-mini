@@ -1,4 +1,5 @@
 #include "SerialOut.h"
+#include "Battery.h"
 #include "Discipline.h"
 #include "Eczas.h"
 
@@ -95,14 +96,14 @@ int buildNmea(char *buf, uint32_t epoch, bool valid) {
 void statusLine() {
   eczas::Stats es = eczas::stats();
   discipline::Stats ds = discipline::stats();
-  Serial.printf("# state=%s radio=%d frames=%lu ok/%lu aided/%lu err/%lu other signal=%s tone=%.1fHz lock=%d%% "
-                "ppm=%.2f err=%ldus est=%ldus edge=%ldus glitch=%lu tau=%ldus cal=%ldus loc=%s dist=%.0fkm\n",
+  Serial.printf("# state=%s radio=%d frames=%lu ok/%lu aided/%lu err/%lu other signal=%s tone=%.1fHz snr=%.0fdB lock=%d%% "
+                "ppm=%.2f err=%ldus est=%ldus edge=%ldus glitch=%lu tau=%ldus cal=%ldus loc=%s dist=%.0fkm bat=%.2fV\n",
                 discipline::stateName(), (int)radioOk, (unsigned long)es.framesOk, (unsigned long)es.framesAided,
                 (unsigned long)es.framesBad, (unsigned long)es.framesOther, eczas::qualityName(eczas::quality()),
-                es.toneHz, (int)(es.coherence * 100.0f + 0.5f), discipline::ppm(), (long)ds.lastErrUs,
+                es.toneHz, es.snrDb, (int)(es.coherence * 100.0f + 0.5f), discipline::ppm(), (long)ds.lastErrUs,
                 (long)discipline::estErrorUs(), (long)lastEdgeErrUs, (unsigned long)capture::stats().glitches,
                 (long)eczas::tauUs(), (long)eczas::calUs(), eczas::locator(),
-                eczas::distanceKm());
+                eczas::distanceKm(), battery::volts());
 }
 
 // Rest of a command line ("T9300\n"): the number after the command letter.

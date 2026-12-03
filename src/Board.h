@@ -18,6 +18,9 @@
 #define PIN_ENC_B     1
 #define PIN_ENC_BTN   21
 
+// Battery voltage through a divider (ADC1_CH3)
+#define PIN_VBAT      4
+
 // Audio capture: SI4732 LOUT -> IO11 (ADC2_CH0)
 #define PIN_ADC       11
 #define ADC2_CH       0    // ESP32-S3: GPIO11..20 are ADC2_CH0..9

@@ -13,6 +13,7 @@
 #include "esp_timer.h"
 
 #include "../../src/Alarm.h"
+#include "../../src/Battery.h"
 #include "../../src/Capture.h"
 #include "../../src/Discipline.h"
 #include "../../src/Eczas.h"
@@ -45,6 +46,7 @@ struct Scenario {
   bool alarmOn = false;
   int ringing = 0; // 0 no, 1 alarm, 2 sound test
   uint32_t big = 0; // counters
+  int battery = 2;  // charge level 0..3, 4 = on USB power
 } sc;
 
 uint32_t g_ms = 100000;
@@ -79,7 +81,7 @@ float locatorDistanceKm(const char *) { return 1361; }
 Stats stats() {
   Stats s = {};
   s.framesOk = 21 + sc.big; s.framesAided = 2 + sc.big; s.framesBad = 4 + sc.big; s.framesOther = 86 + sc.big;
-  s.lastPeak = 29; s.lastMatch = 0.9f; s.marginDb = 6; s.toneHz = 995.81f; s.tonePeakDb = 27;
+  s.lastPeak = 29; s.lastMatch = 0.9f; s.marginDb = 6; s.toneHz = 995.81f; s.snrDb = -12;
   s.coherence = sc.coherence; s.retunes = 1 + sc.big; s.signalAgeS = sc.coherence > 0.5f ? 5 : UINT32_MAX; s.lastRsCorr = 2;
   s.tz1 = 1;
   return s;
@@ -88,6 +90,11 @@ int quality() { return sc.quality; }
 void history(uint8_t good[kHistoryBins], uint8_t bad[kHistoryBins]) {
   for (int i = 0; i < kHistoryBins; i++) { good[i] = sc.quality >= 2 ? (uint8_t)((i * 7) % 5) : 0; bad[i] = (i % 9) == 3; }
 }
+}
+namespace battery {
+float volts() { return sc.battery > 3 ? 4.65f : 3.6f + 0.1f * sc.battery; }
+int level() { return sc.battery > 3 ? 3 : sc.battery; }
+bool external() { return sc.battery > 3; }
 }
 namespace capture { Stats stats() { Stats s = {}; s.badReads = 123 + sc.big; s.rawMin = 2574; s.rawMax = 3199; return s; } }
 namespace radio {
@@ -382,9 +389,11 @@ int main(int argc, char **argv) {
       sc.est = st == 0 ? -1 : st == 3 ? 2345678 : 9900;
       sc.quality = q; sc.coherence = q ? 0.9f : 0.1f;
       sc.wifi = (wifimgr::State)((st + q) % 4);
+      sc.battery = (st + q) % 5;
       char n[40]; snprintf(n, sizeof(n), "home_state%d_q%d", st, q); shot(n);
     }
   sc.st = discipline::State::Locked; sc.frameAge = 13; sc.est = 400; sc.quality = 4; sc.coherence = 0.9f; sc.wifi = wifimgr::State::Connected;
+  sc.battery = 2;
   sc.ringing = 2; shot("ring_test"); sc.ringing = 1; shot("ring_alarm"); sc.ringing = 0; ticks();
 
   menu(); sel(M_ROT + 1); shot("menu_rotation");

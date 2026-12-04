@@ -311,9 +311,9 @@
   "text": "Settings",
   "note": "Page title."
  },
- "M_WIFI": {
-  "text": "WiFi & network",
-  "note": "Menu row, max 150 px."
+ "M_CONN": {
+  "text": "Connectivity",
+  "note": "Menu row and page title, max 150 px: the radio link (off, Bluetooth, WiFi) and its settings."
  },
  "LOC_VAL_FMT": {
   "text": "%s   %.0f km",
@@ -349,7 +349,7 @@
  },
  "M_BL": {
   "text": "Backlight",
-  "note": "Menu row and page title: display brightness."
+  "note": "Menu row and page title, max 150 px: display brightness and screen sleep."
  },
  "M_ALARMS": {
   "text": "Alarms",
@@ -886,5 +886,125 @@
  "M_THEME": {
   "text": "Colour scheme",
   "note": "Menu row and page title, max 150 px. The scheme names themselves (Monokai, Nord...) are proper names and stay as they are."
+ },
+ "CONN_MODE": {
+  "text": "Mode",
+  "note": "Row label and page title: which radio link is in use (off, Bluetooth, WiFi)."
+ },
+ "V6_AUTO": {
+  "text": "automatic (SLAAC)",
+  "note": "Row value: IPv6 addresses are taken from the network."
+ },
+ "BOTH_OFF_Q": {
+  "text": "IPv4 and IPv6 would both be off. Switch WiFi off instead?",
+  "note": "Question in a dialog, up to two lines of 300 px each."
+ },
+ "IP6_T": {
+  "text": "IPv6 address",
+  "note": "Page title of the IPv6 address keypad."
+ },
+ "IP6_PARTIAL": {
+  "text": "not a complete address yet",
+  "note": "Small font, max 300 px. Under the entry field of the IPv6 keypad while the typed address is unfinished."
+ },
+ "IP6_FULL": {
+  "text": "no room for that here",
+  "note": "Small font, max 300 px. Error note on the bottom line of the IPv6 keypad: the key pressed cannot go at this place."
+ },
+ "IP6_ONE_GAP": {
+  "text": ":: can be used only once",
+  "note": "Small font, max 300 px. Error note on the bottom line of the IPv6 keypad."
+ },
+ "KEY_PREFIX": {
+  "text": "prefix",
+  "note": "Key on the IPv6 keypad, max 96 px. Puts in the network part of the address."
+ },
+ "NTP_UNICAST": {
+  "text": "Answer requests (unicast)",
+  "note": "Row label, max 220 px: the NTP server answers the requests of clients."
+ },
+ "NTP_BROADCAST": {
+  "text": "Broadcast",
+  "note": "Row label: the NTP server sends the time to the whole subnet. Keep the word Broadcast."
+ },
+ "NTP_MULTICAST": {
+  "text": "Multicast",
+  "note": "Row label: the NTP server sends the time to the NTP multicast group. Keep the word Multicast."
+ },
+ "NTP_INTERVAL": {
+  "text": "Send every",
+  "note": "Row label and page title: how often broadcast and multicast packets go out; the value is like '64 s'."
+ },
+ "NTP_NEEDS_V4": {
+  "text": "needs IPv4",
+  "note": "Row value: this mode cannot be used while IPv4 is switched off."
+ },
+ "BT_STARTING": {
+  "text": "starting",
+  "note": "Bluetooth state, row value."
+ },
+ "BT_NOTIME": {
+  "text": "waiting for the time",
+  "note": "Bluetooth state, row value, max 198 px: the clock is not set yet, so no time can be given out."
+ },
+ "BT_READY": {
+  "text": "ready",
+  "note": "Bluetooth state, row value."
+ },
+ "BT_SCANNING": {
+  "text": "looking for clocks",
+  "note": "Bluetooth state, row value, max 198 px."
+ },
+ "BT_SETTING": {
+  "text": "setting clocks",
+  "note": "Bluetooth state, row value, max 198 px."
+ },
+ "BT_SERVER": {
+  "text": "Time server",
+  "note": "Row label and status page label, max 106 px: the radio offers the time over Bluetooth to phones and watches."
+ },
+ "BT_SETTER": {
+  "text": "Set clocks",
+  "note": "Row label and status page label, max 106 px: the radio sets the time of Bluetooth clocks nearby."
+ },
+ "BT_CLIENTS_FMT": {
+  "text": "ON, %d connected",
+  "note": "Row value and status page value, max 198 px. %d = number of connected devices."
+ },
+ "BT_INTERVAL": {
+  "text": "Repeat every",
+  "note": "Row label and page title: how often nearby clocks are set; the value is like '1 h'."
+ },
+ "BT_NOW": {
+  "text": "Set clocks now",
+  "note": "Row label: an action."
+ },
+ "BT_LAST": {
+  "text": "Last round",
+  "note": "Row label and page title, max 150 px: the clocks found the last time."
+ },
+ "BT_LAST_FMT": {
+  "text": "%d of %d set",
+  "note": "Row value, max 140 px: clocks set, of clocks found (at most 8)."
+ },
+ "BT_NONE": {
+  "text": "none found",
+  "note": "Title bar, right side, max 140 px: no clocks were found."
+ },
+ "BT_SET_OK": {
+  "text": "set",
+  "note": "Row value: this clock was set."
+ },
+ "BT_SET_FAIL": {
+  "text": "failed",
+  "note": "Row value: this clock could not be set."
+ },
+ "SCR_BRIGHT": {
+  "text": "Brightness",
+  "note": "Row label and page title."
+ },
+ "SCR_SLEEP": {
+  "text": "Screen off after",
+  "note": "Row label and page title: the screen switches off after this time without the knob being used; the value is like '60 s' or 'off'."
  }
 }

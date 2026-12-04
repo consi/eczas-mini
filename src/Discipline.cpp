@@ -1,3 +1,5 @@
+// Clock discipline: this file sets the clock from e-Czas frames and measures the crystal drift.
+// Discipline.h describes the rules.
 #include "Discipline.h"
 #include "Prefs.h"
 
@@ -12,13 +14,14 @@ namespace {
 
 State st = State::Searching;
 
-// Current mapping: utc_us = esp_us + off + ppm * (esp_us - esp) / 1e6.
-// Written by the capture task, read by the PPS, NTP and UI tasks on both
-// cores: always as one consistent set (64-bit values are not atomic here).
+// The current map from esp_timer time to UTC, in microseconds (us):
+// utc_us = esp_us + off + ppm * (esp_us - esp) / 1e6.
+// Tasks on the two cores use it. A 64-bit value is not atomic on this processor.
+// Thus mapGet() and mapSet() copy all three values in one critical section.
 struct Map {
-  int64_t off = 0;
-  uint64_t esp = 0;
-  double ppm = 0.0; // crystal error in ppm (us per second)
+  int64_t off = 0; // UTC minus esp_timer at the time esp, in us
+  uint64_t esp = 0; // esp_timer time at which off is valid, in us
+  double ppm = 0.0; // crystal drift in ppm (us in each second)
 };
 Map map;
 portMUX_TYPE mapMux = portMUX_INITIALIZER_UNLOCKED;
@@ -38,16 +41,17 @@ void mapSet(int64_t off, uint64_t esp, double ppm) {
   portEXIT_CRITICAL(&mapMux);
 }
 
-// crystal error remembered across power cycles: a fresh lock starts with it
-// instead of 0, so holdover is good before the fit below has enough frames
+// The crystal drift that flash keeps while the power is off. A new lock starts with it,
+// not with 0. Thus holdover is good before the fit has sufficient frames.
 double ppmStored = 0.0;
-uint64_t ppmSavedAtUs = 0;
-volatile bool ppmDirty = false; // written to flash by service(), away from the PPS edge
+uint64_t ppmSavedAtUs = 0; // esp_timer time of the last change of ppmStored, 0 = none
+volatile bool ppmDirty = false; // service() must write ppmStored to flash
 
+// The last frame that the clock used or kept: its UTC second and its esp_timer time.
 uint32_t lastFrameEpoch = 0;
 uint64_t lastFrameEsp = 0;
 bool haveLast = false;
-volatile uint32_t lastFrameS = 0; // esp_timer seconds of the last frame, for other tasks
+volatile uint32_t lastFrameS = 0; // esp_timer time of that frame in seconds, for other tasks
 
 void noteFrame(uint32_t epoch, uint64_t espUs) {
   lastFrameEpoch = epoch;
@@ -59,39 +63,43 @@ void noteFrame(uint32_t epoch, uint64_t espUs) {
 uint32_t steps = 0;
 int32_t lastErrUs = 0;
 
-// a frame that disagrees with the locked clock, waiting for confirmation
+// A frame that disagrees with the locked clock. It waits for a second frame to confirm it.
 uint32_t outEpoch = 0;
 uint64_t outEsp = 0;
 bool haveOut = false;
-int softRejects = 0; // frames in a row outside the scatter of the fit
+int softRejects = 0; // number of frames in sequence outside the scatter of the fit
 
-double fitRmsUs = 1000.0; // scatter of the measurements around the fit
-bool slopeFitted = false; // drift measured in this session (not only the stored one)
+double fitRmsUs = 1000.0; // scatter (RMS) of the measurements around the fit, in us
+bool slopeFitted = false; // true: a fit measured the drift after power-on
 
-// Accepted frame measurements (esp time, utc - esp). One frame is good to about
-// a millisecond, frames come seconds to minutes apart: offset and drift are
-// taken from a straight-line fit over the recent history, never from one pair.
+// The history of accepted measurements: esp_timer time and UTC minus esp_timer.
+// One frame is accurate to approximately 1 ms. Frames arrive seconds to minutes apart.
+// Thus a straight-line fit over the history gives the offset and the drift.
+// The history holds a maximum of 48 measurements from the last 30 minutes.
 constexpr int kHist = 48;
 constexpr uint64_t kHistSpanUs = 30ULL * 60ULL * 1000000ULL;
 struct Meas { uint64_t esp; int64_t off; };
 Meas hist[kHist];
 int histN = 0;
 
+// Add one measurement to the history. Remove the measurements that are too old.
 void histPush(uint64_t esp, int64_t off) {
   int keep = 0;
-  for (int i = 0; i < histN; i++) // drop what is too old to describe the crystal now
+  for (int i = 0; i < histN; i++) // an old measurement does not describe the crystal now
     if (esp - hist[i].esp <= kHistSpanUs) hist[keep++] = hist[i];
   histN = keep;
   if (histN == kHist) { memmove(hist, hist + 1, sizeof(Meas) * (kHist - 1)); histN--; }
   hist[histN++] = Meas{esp, off};
 }
 
-// Fit over the history, evaluated at the newest measurement.
+// Calculate the map again from the history. The newest measurement is the reference point.
+// The history must contain at least one measurement.
 void refit() {
   const Meas &ref = hist[histN - 1];
   double spanS = (double)(ref.esp - hist[0].esp) / 1e6;
   if (histN >= 4 && spanS >= 120.0) {
-    // least squares, x = seconds before the newest frame, y = offset difference
+    // Least-squares line. It needs 4 measurements across 120 s or more.
+    // x = seconds before the newest frame (negative), y = offset minus newest offset.
     double sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (int i = 0; i < histN; i++) {
       double x = -(double)(ref.esp - hist[i].esp) / 1e6;
@@ -102,6 +110,7 @@ void refit() {
     if (den > 1e-6) {
       double slope = (histN * sxy - sx * sy) / den;
       double icpt = (sy - slope * sx) / histN;
+      // The slope is the drift in ppm. Limit it to +/-200 ppm.
       if (slope > 200.0) slope = 200.0;
       if (slope < -200.0) slope = -200.0;
       mapSet(ref.off + (int64_t)llround(icpt), ref.esp, slope);
@@ -113,7 +122,8 @@ void refit() {
         ss += r * r;
       }
       fitRmsUs = sqrt(ss / (histN - 2));
-      // remember a well-founded estimate (10 min of frames), at most every 30 min
+      // Store the drift when the fit covers 10 minutes and differs from the stored value
+      // by more than 0.3 ppm. Do this one time in 30 minutes at most.
       if (spanS >= 600.0 && fabs(slope - ppmStored) > 0.3 &&
           (ppmSavedAtUs == 0 || ref.esp - ppmSavedAtUs > kHistSpanUs)) {
         ppmStored = slope;
@@ -123,7 +133,8 @@ void refit() {
       return;
     }
   }
-  // too little history for a slope: keep the drift, average the offset
+  // The history is too short for a slope. Keep the drift.
+  // Average the offset of the last 8 measurements, each moved to the newest time.
   int n = histN < 8 ? histN : 8;
   double ppm = mapGet().ppm;
   double acc = 0;
@@ -133,6 +144,7 @@ void refit() {
   fitRmsUs = 1000.0;
 }
 
+// Set the system clock (time(), gettimeofday()) to this UTC time in microseconds.
 void setSystemClock(uint64_t utcUs) {
   struct timeval tv;
   tv.tv_sec = (time_t)(utcUs / 1000000ULL);
@@ -160,15 +172,18 @@ void begin() {
 }
 
 bool onFrame(uint32_t epoch, uint64_t espUs) {
+  // The measurement: UTC of the frame start minus its esp_timer time.
   int64_t off = (int64_t)((uint64_t)epoch * 1000000ULL) - (int64_t)espUs;
 
   if (st != State::Locked) {
     if (haveLast) {
-      // two-frame consistency: S progression must match esp_timer elapsed time
+      // Not locked: compare this frame with the last frame. The UTC step must match the
+      // esp_timer step within 50 ms. The frames must be 1 hour apart or less.
       int64_t dUtc = ((int64_t)epoch - (int64_t)lastFrameEpoch) * 1000000LL;
       int64_t dEsp = (int64_t)(espUs - lastFrameEsp);
       int64_t diff = dUtc - dEsp;
       if (dUtc > 0 && dUtc <= 3600LL * 1000000LL && diff > -50000 && diff < 50000) {
+        // The frames agree: fill the history with the two frames, lock and set the system clock.
         mapSet(0, espUs, ppmStored);
         histN = 0;
         histPush(lastFrameEsp, (int64_t)lastFrameEpoch * 1000000LL - (int64_t)lastFrameEsp);
@@ -186,12 +201,12 @@ bool onFrame(uint32_t epoch, uint64_t espUs) {
     return false;
   }
 
-  // Locked: compare the measurement with the prediction
+  // Locked: compare the measurement with the prediction of the map.
   int64_t err = off - offsetAtUs(espUs);
 
   if (err > 20000 || err < -20000) {
-    // Far off: a corrupted frame, or the clock really is wrong (long holdover,
-    // leap second). Step only when a second frame tells the same story.
+    // More than 20 ms off. The frame is corrupted, or the clock is wrong (long holdover,
+    // leap second). Step the clock only when the next frame agrees with this frame.
     bool confirmed = false;
     if (haveOut) {
       int64_t dUtc = ((int64_t)epoch - (int64_t)outEpoch) * 1000000LL;
@@ -202,6 +217,7 @@ bool onFrame(uint32_t epoch, uint64_t espUs) {
     outEsp = espUs;
     haveOut = true;
     if (!confirmed) return false;
+    // Confirmed: step the clock. Start a new history, keep the drift.
     haveOut = false;
     histN = 0;
     histPush(espUs, off);
@@ -210,8 +226,8 @@ bool onFrame(uint32_t epoch, uint64_t espUs) {
     steps++;
   } else {
     haveOut = false;
-    // Well outside the scatter of the fit (6 sigma, at least 3 ms): most likely
-    // a mistimed frame. Leave it out, unless three in a row say the same.
+    // The gate is 6 times the scatter of the fit, and 3 ms at least. A frame outside
+    // the gate probably has a wrong time. Ignore it. Accept the third such frame in sequence.
     if (histN >= 6) {
       double gate = 6.0 * fitRmsUs;
       if (gate < 3000.0) gate = 3000.0;
@@ -224,7 +240,8 @@ bool onFrame(uint32_t epoch, uint64_t espUs) {
   lastErrUs = (int32_t)err;
   noteFrame(epoch, espUs);
 
-  // keep the system clock (time(), file times) on the same timebase
+  // Keep the system clock (time(), file times) on the same timebase.
+  // Error above 30 ms: set the clock. Error above 0.5 ms: adjtime() corrects it slowly.
   uint64_t nowEsp = (uint64_t)esp_timer_get_time();
   int64_t want = (int64_t)nowEsp + offsetAtUs(nowEsp);
   struct timeval tv;
@@ -257,7 +274,7 @@ void setPpm(double v) {
   if (v < -200.0) v = -200.0;
   ppmStored = v;
   ppmDirty = true;
-  if (st == State::Locked) { // re-anchor at now so the clock does not jump
+  if (st == State::Locked) { // move the map reference to now, thus the clock does not jump
     uint64_t now = (uint64_t)esp_timer_get_time();
     mapSet(offsetAtUs(now), now, v);
     ppmSavedAtUs = now;
@@ -278,10 +295,13 @@ uint32_t lastFrameAgeS() {
 
 int32_t estErrorUs() {
   if (st != State::Locked) return -1;
+  // The scatter of the fit, divided by the square root of the frame count (16 maximum).
+  // The minimum is 100 us.
   int n = histN < 16 ? histN : 16;
   double base = fitRmsUs / sqrt((double)(n < 1 ? 1 : n));
   if (base < 100.0) base = 100.0;
-  // how well the drift is known: fitted now, remembered from before, or not at all
+  // The drift uncertainty in ppm: 0.3 after a fit, 1.5 with a stored value, 10 with no value.
+  // Multiply it by the age of the map in seconds.
   double ppmUnc = slopeFitted ? 0.3 : ppmStored != 0.0 ? 1.5 : 10.0;
   double ageS = (double)((uint64_t)esp_timer_get_time() - mapGet().esp) / 1e6;
   double e = base + ageS * ppmUnc;

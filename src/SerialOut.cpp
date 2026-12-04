@@ -11,15 +11,17 @@
 
 #include "tusb.h"
 
-// PPS on DCD needs the CDC ACM notification endpoint. The core's descriptor puts
-// it on IN endpoint 5, but the ESP32-S3 USB controller only has transmit FIFOs
-// for IN endpoints 0..4: a notification queued there never leaves the chip. The
-// core declares its configuration-descriptor callback weak, so it is replaced
-// here with the same single-CDC configuration, notification endpoint on 0x81.
-// (String 4 is the "TinyUSB CDC" interface name the core still registers.)
+// NMEA and PPS output task, host commands, and the USB descriptor that PPS on DCD needs.
 //
-// tud_cdc_n_notify_uart_state() is not compiled into the core's TinyUSB, so the
-// SERIAL_STATE notification is sent by hand with usbd_edpt_xfer().
+// PPS on DCD uses the notification endpoint of USB CDC ACM (the USB serial port class).
+// The Arduino core puts this endpoint on IN endpoint 5. The ESP32-S3 USB controller has
+// transmit FIFOs only for IN endpoints 0 to 4, thus a notification on endpoint 5 never leaves.
+// The core declares its configuration descriptor callback as weak. This file replaces it.
+// The new descriptor has the same single CDC port, with the notification endpoint on 0x81.
+// String 4 is the "TinyUSB CDC" interface name that the core registers.
+//
+// The TinyUSB build of the core does not include tud_cdc_n_notify_uart_state().
+// Thus dcdSet() sends the SERIAL_STATE notification directly with usbd_edpt_xfer().
 namespace {
 constexpr uint8_t kCdcNotifyEp = 0x81;
 const uint8_t kConfigDescriptor[TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN] = {
@@ -28,54 +30,60 @@ const uint8_t kConfigDescriptor[TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN] = {
 };
 } // namespace
 
+// TinyUSB calls this to get the configuration descriptor. It replaces the weak callback of the core.
 extern "C" uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
   (void)index;
   return kConfigDescriptor;
 }
 
+// TinyUSB functions that the core headers do not declare.
 extern "C" {
 bool usbd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t *buffer, uint16_t total_bytes);
 bool usbd_edpt_claim(uint8_t rhport, uint8_t ep_addr);
 bool tud_mounted(void);
 }
 
-extern bool radioOk; // eczas-mini.ino
+extern bool radioOk; // defined in eczas-mini.ino
 #include "Capture.h"
 #include "Ui.h"
 
 namespace serialout {
 namespace {
 
-constexpr uint32_t kPpsWidthMs = 100;
+constexpr uint32_t kPpsWidthMs = 100; // time that DCD stays on for each pulse
 
-uint32_t ppsCount = 0;
-int64_t lastEdgeErrUs = 0;
+uint32_t ppsCount = 0;     // number of PPS pulses sent
+int64_t lastEdgeErrUs = 0; // delay of the last edge after its planned time, microseconds
 
-// CDC ACM SERIAL_STATE notification: bmRequestType 0xA1, code 0x20, wIndex 0 (CDC
-// interface), 2 payload bytes; bit 0 = bRxCarrier = DCD.
+// Set the DCD bit on the host with a CDC ACM SERIAL_STATE notification.
+// The notification has bmRequestType 0xA1, code 0x20, wIndex 0 (the CDC interface) and
+// 2 data bytes. Bit 0 of the data is bRxCarrier, which is DCD.
 void dcdSet(bool on) {
   static uint8_t buf[10] __attribute__((aligned(4)));
-  // claim: this runs outside the USB task; fails while a notification is pending
+  // This code runs outside the USB task, thus it must claim the endpoint first.
+  // The claim fails while a notification is pending. Then this change of DCD is lost.
   if (!tud_mounted() || !usbd_edpt_claim(0, kCdcNotifyEp)) return;
   buf[0] = 0xA1; buf[1] = 0x20;
   buf[2] = 0; buf[3] = 0;       // wValue
   buf[4] = 0; buf[5] = 0;       // wIndex: interface 0
-  buf[6] = 2; buf[7] = 0;       // wLength
+  buf[6] = 2; buf[7] = 0;       // wLength: 2 data bytes
   buf[8] = on ? 1 : 0; buf[9] = 0;
   usbd_edpt_xfer(0, kCdcNotifyEp, buf, 10);
 }
 
+// NMEA checksum: XOR of all characters between '$' and '*'.
 uint8_t nmeaChecksum(const char *s) {
   uint8_t cs = 0;
   for (; *s; s++) cs ^= (uint8_t)*s;
   return cs;
 }
 
-// $GNRMC + $GNZDA for the UTC second `epoch` (no position: null fields, as timing
-// receivers do). Written right after the PPS rising edge. `valid` = the clock is
-// within kValidUs of the signal; otherwise status V / mode N, as a GPS without a fix.
+// Largest estimated clock error for which the sentences say "valid", microseconds.
 constexpr int32_t kValidUs = 100000;
 
+// Write $GNRMC and $GNZDA for the UTC second `epoch` into `buf`. Return the text length.
+// The position fields are empty, as in the output of a timing receiver.
+// If `valid` is false, $GNRMC has status V and mode N, as a GPS without a fix.
 int buildNmea(char *buf, uint32_t epoch, bool valid) {
   time_t t = (time_t)epoch;
   struct tm tm;
@@ -92,7 +100,7 @@ int buildNmea(char *buf, uint32_t epoch, bool valid) {
   return n;
 }
 
-// '#'-prefixed status line: NMEA parsers ignore it
+// Print one status line. It starts with '#', thus NMEA parsers ignore it.
 void statusLine() {
   eczas::Stats es = eczas::stats();
   discipline::Stats ds = discipline::stats();
@@ -106,7 +114,8 @@ void statusLine() {
                 eczas::distanceKm(), battery::volts());
 }
 
-// Rest of a command line ("T9300\n"): the number after the command letter.
+// Read the remainder of a command line into `num`, for example "9300" from "T9300\n".
+// Stop at the line end, when `num` is full, or after 200 ms. Return true if there is text.
 bool readNumber(char *num, int size) {
   int n = 0;
   uint32_t t0 = millis();
@@ -120,17 +129,19 @@ bool readNumber(char *num, int size) {
   return n > 0;
 }
 
-// Host commands (calibration, see tools/verify_time.py):
-//   s                 status line
-//   T<microseconds>   set the total receiver delay (adjusts the device calibration;
-//                     the propagation part follows from the locator)
+// Do one host command. `c` is the command letter and `now` is the esp_timer time.
+// tools/verify_time.py uses these commands for calibration:
+//   s                 print the status line
+//   T<microseconds>   set the total receiver delay. This changes the device calibration.
+//                     The propagation part comes from the locator.
 //   C<microseconds>   set the device calibration
-//   L<locator>        set the Maidenhead locator, e.g. LJN99MT
-//   D<ppm>            set the crystal drift, e.g. D-33.5
+//   L<locator>        set the Maidenhead locator (grid square of the ats-mini), for example LJN99MT
+//   D<ppm>            set the crystal drift, for example D-33.5
+// Each command except 's' prints the new values. T and C ignore a value that is out of range.
 void handleCommand(int c, uint64_t now) {
   static uint64_t lastStatus = 0;
   char num[16];
-  if (c == 's') { // rate limit: a tty with echo on feeds our own text back
+  if (c == 's') { // At most one line each 500 ms: a tty with echo on sends this text back as commands.
     if (now - lastStatus > 500000ULL) { lastStatus = now; statusLine(); }
   } else if (c == 'T' || c == 'C') {
     if (readNumber(num, sizeof(num))) {
@@ -149,14 +160,14 @@ void handleCommand(int c, uint64_t now) {
     if (readNumber(num, sizeof(num))) discipline::setPpm(atof(num));
     Serial.printf("# ppm=%.2f\n", discipline::ppm());
   }
-#ifdef ECZAS_DEBUG // make DEBUG=1: UI remote control (tools/remote.py)
+#ifdef ECZAS_DEBUG // "make DEBUG=1" build: keys that control the UI (tools/remote.py)
   else if (c == '+' || c == '-' || c == 'e' || c == 'h' || c == 'p' || c == 'a') ui::remote((char)c);
 #endif
 }
 
-// PPS edge and NMEA once a second while locked. Everything that can take time
-// (host commands, flash writes) runs only in the quiet part of the second, well
-// away from the edge.
+// Output task. While the clock is locked, it sends one PPS edge and the NMEA text each second.
+// Slow work (host commands, flash writes) runs only in the first 750 ms after an edge.
+// While the clock is not locked, the task only does the slow work.
 void task(void *) {
   char nmea[128];
   int nmeaLen = 0;
@@ -169,8 +180,8 @@ void task(void *) {
     uint32_t second = 0;
 
     if (locked) {
-      // next UTC second boundary in the esp_timer domain (two fixed-point
-      // iterations over the ppm extrapolation converge to sub-us)
+      // Find the esp_timer time of the next UTC second. The offset changes slowly with time (ppm).
+      // Thus calculate it two times: at `now`, then at the first result. The error is below 1 us.
       int64_t utcNow = (int64_t)now + discipline::offsetAtUs(now);
       uint64_t targetUs = ((uint64_t)utcNow / 1000000ULL + 1) * 1000000ULL;
       edge = (int64_t)targetUs - discipline::offsetAtUs(now);
@@ -179,6 +190,7 @@ void task(void *) {
       second = (uint32_t)(targetUs / 1000000ULL);
     }
 
+    // More than 250 ms before the edge: do host commands and the delayed flash write.
     if (toGo > 250000) {
       while (Serial.available()) handleCommand(Serial.read(), now);
       discipline::service();
@@ -186,11 +198,12 @@ void task(void *) {
       continue;
     }
 
-    if (nmeaFor != second) { // prebuild the sentence
+    if (nmeaFor != second) { // build the NMEA text one time, before the edge
       int32_t est = discipline::estErrorUs();
       nmeaLen = buildNmea(nmea, second, est >= 0 && est < kValidUs);
       nmeaFor = second;
     }
+    // Sleep until 2 ms before the edge, then in 1 ms steps until 1.5 ms before it.
     if (toGo > 3000) {
       vTaskDelay(pdMS_TO_TICKS((toGo - 2000) / 1000));
       continue;
@@ -200,9 +213,10 @@ void task(void *) {
       continue;
     }
 
-    // final spin: microseconds matter here
+    // Poll esp_timer without sleep until the edge. A sleep is not accurate to microseconds.
     while ((int64_t)esp_timer_get_time() < edge) { }
 
+    // The edge: set DCD, send the NMEA text, then clear DCD after the pulse width.
     lastEdgeErrUs = (int64_t)esp_timer_get_time() - edge;
     dcdSet(true);
     ppsCount++;
@@ -214,6 +228,7 @@ void task(void *) {
 
 } // namespace
 
+// The task runs on core 0 with priority 20 and a stack of 4096 bytes.
 void begin() {
   xTaskCreatePinnedToCore(task, "serialout", 4096, NULL, 20, NULL, 0);
 }

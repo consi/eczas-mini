@@ -1,11 +1,10 @@
-// Host renderer for the UI: compiles src/Ui.cpp against stand-ins for the
-// display library and the rest of the firmware, walks every screen and writes
-// one picture per screen. Text that leaves the screen, overlaps other text or
-// does not fit its button is reported.
+// UI simulator for the PC. It compiles src/Ui.cpp with mocks (fake parts) of the display library
+// and of the other firmware modules. It opens each screen and writes one picture for each screen.
+// It reports text that leaves the screen, overlaps other text or does not fit its button.
 //
 //   uisim <language index> <rotation 0..3> <output dir> [colour scheme index]
 //
-// Run through tools/uitest.py (make uitest).
+// Use tools/uitest.py (make uitest) to run it.
 #include "Arduino.h"
 #include "TFT_eSPI.h"
 #include "Preferences.h"
@@ -14,6 +13,8 @@
 
 #include "../../src/Alarm.h"
 #include "../../src/Battery.h"
+#include "../../src/Ble.h"
+#include "../../src/Conn.h"
 #include "../../src/Capture.h"
 #include "../../src/Discipline.h"
 #include "../../src/Eczas.h"
@@ -29,15 +30,16 @@
 #include <string>
 #include <vector>
 
-// the display library's own digit fonts, as shipped
+// The digit fonts 6 and 7 of the display library, not changed.
 #include <Fonts/Font64rle.c>
 #include <Fonts/Font7srle.c>
 
 // ---------------- scenario ----------------
+// The state that the mocks report to the UI. main() changes it before each picture.
 struct Scenario {
   discipline::State st = discipline::State::Searching;
   uint32_t frameAge = UINT32_MAX;
-  int32_t est = -1;
+  int32_t est = -1; // estimated clock error in us, -1 = the clock is not Locked
   float coherence = 0.1f;
   int quality = 0;
   wifimgr::State wifi = wifimgr::State::Off;
@@ -45,10 +47,20 @@ struct Scenario {
   bool dhcp = true;
   bool alarmOn = false;
   int ringing = 0; // 0 no, 1 alarm, 2 sound test
-  uint32_t big = 0; // counters
+  uint32_t big = 0; // the mocks add this to each counter, to test long numbers
   int battery = 2;  // charge level 0..3, 4 = on USB power
+  conn::Mode mode = conn::Mode::Wifi;
+  bool v4 = true;
+  int v6 = 0;       // 0 off, 1 automatic, 2 static
+  bool v6global = true; // the network supplies a global address
+  bool ntpAll = false;
+  bool btSetter = true;
+  ble::Phase btPhase = ble::Phase::Idle;
+  int btFound = 8;  // clocks found in the last Bluetooth round, -1 = no round yet
+  bool alarmSec = false; // the alarms have seconds
 } sc;
 
+// The simulated time in ms. It moves only when the simulator adds to it.
 uint32_t g_ms = 100000;
 uint32_t millis() { return g_ms; }
 void delay(uint32_t ms) { g_ms += ms; }
@@ -58,9 +70,10 @@ EspMock ESP;
 WiFiMock WiFi;
 std::map<std::string, int> g_prefs;
 
-// Wednesday 30 September 2026 21:58:47 UTC: long names, two-digit day
+// The clock shows Wednesday 30 September 2026 21:58:47 UTC: long names and a two-digit day.
 static const int64_t kUtc0 = 1790805527LL;
 
+// Mocks of the firmware modules. Each function returns a fixed value or a value from sc.
 namespace discipline {
 State state() { return sc.st; }
 int64_t offsetAtUs(uint64_t) { return kUtc0 * 1000000LL - 100000000LL; }
@@ -104,7 +117,33 @@ uint16_t patchId() { return 0x9D29; }
 uint8_t i2cAddress() { return 0x63; }
 }
 namespace serialout { Stats stats() { Stats s = {}; s.pps = 230 + sc.big; s.lastEdgeErrUs = 1; return s; } }
-namespace ntpserver { Stats stats() { return Stats{12 + sc.big, 12 + sc.big}; } }
+namespace ntpserver {
+Stats stats() { return Stats{12 + sc.big, 12 + sc.big, 3 + sc.big}; }
+Config config() { return Config{true, sc.ntpAll, sc.ntpAll, 64}; }
+void setConfig(const Config &) {}
+}
+namespace conn {
+Mode mode() { return sc.mode; }
+void setMode(Mode m) { sc.mode = m; }
+}
+namespace ble {
+Config config() { return Config{true, sc.btSetter, 1440}; }
+void setConfig(const Config &) {}
+void setNow() {}
+Status status() {
+  Status s = {};
+  s.phase = sc.btPhase; s.clients = 3;
+  s.found = (uint8_t)(sc.btFound < 0 ? 0 : sc.btFound); s.set = (uint8_t)(sc.btFound < 0 ? 0 : sc.btFound - 1);
+  s.roundAgeS = sc.btFound < 0 ? UINT32_MAX : 12 * 60;
+  return s;
+}
+int devices(Device out[kMaxDevices]) {
+  const char *names[] = {"InfiniTime", "LYWSD02 living room", "f4:12:fa:5b:9c:d8", "Pinecil-Clock-Kitchen-01"};
+  int n = sc.btFound < 0 ? 0 : sc.btFound;
+  for (int i = 0; i < n; i++) { snprintf(out[i].name, sizeof(out[i].name), "%s", names[i % 4]); out[i].ok = i != 2; }
+  return n;
+}
+}
 namespace wifimgr {
 void tick() {}
 void setCredentials(const char *, const char *) {}
@@ -115,9 +154,24 @@ const char *ssid() { return "HomeNetwork-5G-upstairs"; }
 int rssi() { return -61; }
 bool powerSave() { return false; }
 void setPowerSave(bool) {}
-IpConfig ipConfig() { return IpConfig{sc.dhcp, 0xC0A8FEFE, 0xFFFFFF00, 0xC0A8FE01, 0xC0A8FE01}; }
+IpConfig ipConfig() { return IpConfig{sc.v4, sc.dhcp, 0xC0A8FEFE, 0xFFFFFF00, 0xC0A8FE01, 0xC0A8FE01}; }
 void setIpConfig(const IpConfig &) {}
-uint32_t curIp() { return sc.wifi == State::Connected ? 0xC0A8FEFE : 0; }
+// The longest IPv6 address text: no zero group to shorten, four digits in each group.
+static const uint8_t kGlobal[16] = {0x2a, 0x02, 0xa3, 0x1a, 0xe1, 0x3f, 0x1c, 0x1d, 0xf6, 0x12, 0xfa, 0xff, 0xfe, 0x5b, 0x9c, 0xd8};
+static const uint8_t kLocal[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0xf6, 0x12, 0xfa, 0xff, 0xfe, 0x5b, 0x9c, 0xd8};
+Ip6Config ip6Config() {
+  Ip6Config c = {};
+  c.mode = (V6Mode)sc.v6;
+  memcpy(c.addr, kGlobal, 16);
+  return c;
+}
+void setIp6Config(const Ip6Config &) {}
+bool curIp6Global(uint8_t out[16]) { if (sc.wifi != State::Connected || !sc.v6 || !sc.v6global) return false; memcpy(out, kGlobal, 16); return true; }
+bool curIp6Local(uint8_t out[16]) { if (sc.wifi != State::Connected || !sc.v6) return false; memcpy(out, kLocal, 16); return true; }
+int ifIndex() { return 1; }
+void start() {}
+void stop() {}
+uint32_t curIp() { return sc.wifi == State::Connected && sc.v4 ? 0xC0A8FEFE : 0; }
 uint32_t curMask() { return 0xFFFFFF00; }
 uint32_t curGw() { return 0xC0A8FE01; }
 uint32_t curDns() { return 0xC0A8FE01; }
@@ -130,7 +184,7 @@ int scan(ScanResult *out, int max) {
 }
 namespace alarmclock {
 void begin() {}
-Alarm get(int i) { return Alarm{(uint8_t)(i == 0 ? 6 : 7), (uint8_t)(i == 0 ? 45 : 0), (uint8_t)(i < 2 && sc.alarmOn), (uint8_t)(i % kRepeatCount)}; }
+Alarm get(int i) { return Alarm{(uint8_t)(i == 0 ? 6 : 7), (uint8_t)(i == 0 ? 45 : 0), (uint8_t)(i < 2 && sc.alarmOn), (uint8_t)(i % kRepeatCount), (uint8_t)(sc.alarmSec ? 30 : 0)}; }
 void set(int, const Alarm &) {}
 void tick(const struct tm *) {}
 bool ringing() { return sc.ringing != 0; }
@@ -139,10 +193,11 @@ void stop() { sc.ringing = 0; }
 void test() { sc.ringing = 2; }
 uint8_t volume() { return 10; }
 void setVolume(uint8_t) {}
-bool next(const struct tm *, uint8_t &h, uint8_t &m) { h = 6; m = 45; return sc.alarmOn; }
+bool next(const struct tm *, uint8_t &h, uint8_t &m, uint8_t &s) { h = 6; m = 45; s = (uint8_t)(sc.alarmSec ? 30 : 0); return sc.alarmOn; }
 }
 
 // ---------------- display ----------------
+// The shapes of TFT_eSPI. Each function tests each pixel of the bounding box.
 void TFT_eSPI::fillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c) {
   for (int32_t j = y; j < y + h; j++)
     for (int32_t i = x; i < x + w; i++) drawPixel(i, j, c);
@@ -183,11 +238,12 @@ void TFT_eSPI::fillTriangle(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int3
   }
 }
 
+// Select a GFX font. Find the largest glyph height above and below the baseline.
 void TFT_eSPI::setFreeFont(const GFXfont *f) {
   font_ = 1;
   gfx_ = f;
   glyphAb_ = glyphBb_ = 0;
-  int n = f->last - f->first; // as the library: the last glyph is not looked at
+  int n = f->last - f->first; // same as the library: it does not examine the last glyph
   for (int c = 0; c < n; c++) {
     int ab = -f->glyph[c].yOffset;
     if (ab > glyphAb_) glyphAb_ = ab;
@@ -196,6 +252,7 @@ void TFT_eSPI::setFreeFont(const GFXfont *f) {
   }
 }
 
+// Read one UTF-8 character of 1 to 3 bytes and move s after it.
 static uint16_t utf8(const char *&s) {
   uint8_t c = (uint8_t)*s++;
   if (c < 0x80) return c;
@@ -204,8 +261,10 @@ static uint16_t utf8(const char *&s) {
   return c;
 }
 
+// The glyph width table of font 6 or font 7. RLE: run-length encoding.
 static const unsigned char *rleWidths(int font) { return font == 6 ? widtbl_f64 : widtbl_f7s; }
 
+// The width of the text in pixels. The last glyph counts only its drawn width.
 int16_t TFT_eSPI::textWidth(const char *s) {
   int w = 0;
   if (font_ == 6 || font_ == 7) {
@@ -222,8 +281,10 @@ int16_t TFT_eSPI::textWidth(const char *s) {
   return (int16_t)w;
 }
 
+// Draw the text at x, y. The datum selects the point of the text that x, y gives.
 int16_t TFT_eSPI::drawString(const char *s, int32_t x, int32_t y) {
   int cw = textWidth(s);
+  // Fonts 6 and 7: each byte is a run of 1 to 128 pixels. Bit 7 selects the text colour.
   if (font_ == 6 || font_ == 7) {
     const int height = 48;
     if (datum_ == TC_DATUM || datum_ == MC_DATUM) x -= cw / 2;
@@ -246,12 +307,13 @@ int16_t TFT_eSPI::drawString(const char *s, int32_t x, int32_t y) {
     return (int16_t)cw;
   }
   if (!gfx_) return 0;
-  // free font: y is the top of the tallest glyph, or the baseline for *_BASELINE
+  // GFX font: y is the top of the tallest glyph. For *_BASELINE, y is the baseline.
   int base = y + glyphAb_;
   if (datum_ == TC_DATUM || datum_ == MC_DATUM || datum_ == C_BASELINE) x -= cw / 2;
   if (datum_ == TR_DATUM || datum_ == MR_DATUM || datum_ == R_BASELINE) x -= cw;
   if (datum_ == ML_DATUM || datum_ == MC_DATUM || datum_ == MR_DATUM) base -= glyphAb_ / 2;
   if (datum_ >= L_BASELINE) base -= glyphAb_;
+  // Fill the background of the text when the two colours are different.
   if (fg_ != bg_) {
     const char *t = s;
     uint16_t u = utf8(t);
@@ -274,16 +336,20 @@ int16_t TFT_eSPI::drawString(const char *s, int32_t x, int32_t y) {
 }
 
 // ---------------- checks ----------------
+// rects: the text boxes of the current frame. frameProblems: the problems found since the last picture.
 struct TextRect { std::string s; int x, y, w, h; };
 static std::vector<TextRect> rects;
 static std::vector<std::string> problems, frameProblems;
 static TFT_eSPI *shown = nullptr;
 
+// src/Ui.cpp calls these two hooks for each text and for each text that must fit a box.
 void uiTextHook(const char *s, int x, int y, int w, int h) { rects.push_back(TextRect{s, x, y, w, h}); }
 void uiFitHook(const char *s, int w, int maxW) {
   if (w > maxW) frameProblems.push_back(std::string("does not fit its box (") + std::to_string(w) + " > " + std::to_string(maxW) + " px): \"" + s + "\"");
 }
 
+// The UI shows a complete frame. Examine each text box of the frame.
+// The bottom edge permits 1 pixel below the screen.
 void TFT_eSprite::pushSprite(int, int) {
   shown = this;
   for (size_t i = 0; i < rects.size(); i++) {
@@ -294,7 +360,7 @@ void TFT_eSprite::pushSprite(int, int) {
     for (size_t j = i + 1; j < rects.size(); j++) {
       const TextRect &b = rects[j];
       if (b.w <= 0) continue;
-      const int gap = 5; // texts on one line must stay visibly apart
+      const int gap = 5; // minimum space in pixels between two texts on one line
       bool rows = a.y < b.y + b.h && b.y < a.y + a.h;
       if (rows && a.x < b.x + b.w && b.x < a.x + a.w)
         frameProblems.push_back("overlap: \"" + a.s + "\" and \"" + b.s + "\"");
@@ -306,19 +372,22 @@ void TFT_eSprite::pushSprite(int, int) {
 }
 
 // ---------------- driver ----------------
-namespace ui { int hostPage(); void hostHome(); void hostSelect(int row); int hostWifiRow(int w); }
-using namespace ui; // the page and row names (src/UiPages.h)
+// Test hooks at the end of src/Ui.cpp. They go directly to a page or a row.
+namespace ui { int hostPage(); void hostHome(); void hostSelect(int row); int hostConnRow(int c); int hostV4Row(int r); void hostSleep(int seconds); }
+using namespace ui; // the page names and the row names (src/UiPages.h)
 
 static std::string outDir;
 static int shotNo = 0;
 
+// Run the UI n times. Each run moves the time by 60 ms.
 static void ticks(int n = 2) {
   for (int i = 0; i < n; i++) { g_ms += 60; rects.clear(); ui::tick(); }
 }
 
-// Everything drawn since the previous picture is checked and reported under this name.
+// Draw the screen again and write it as a PPM picture (RGB565 changed to 8-bit RGB).
+// Report the problems found since the last picture with this name.
 static void shot(const char *name) {
-  g_ms += 1100; // force a repaint
+  g_ms += 1100; // move the time 1.1 s: this makes the UI draw the screen again
   rects.clear();
   ui::tick();
   if (!shown) return;
@@ -336,6 +405,8 @@ static void shot(const char *name) {
   frameProblems.clear();
 }
 
+// Input helpers. key: 'e' = click, 'h' = hold (go back), '+' / '-' = one step of the knob.
+// sel: put the cursor on a row. expect: report a problem if the UI is not on the given page.
 static void key(char c, int n = 1) {
   for (int i = 0; i < n; i++) { ui::remote(c); ticks(); }
 }
@@ -346,13 +417,14 @@ static void expect(int page, const char *where) {
     problems.push_back(std::string("DRIVER: expected page ") + std::to_string(page) + " at " + where + ", on " + std::to_string(ui::hostPage()));
   }
 }
-// Open the menu, and the given row of it. On screen row 0 is Back: list row = name + 1.
+// Open the menu, then the given row of the menu. List row 0 is Back: list row = name + 1.
 static void menu(int m = -1) {
   ui::hostHome(); ticks(1);
   key('e'); expect(P_MENU, "menu");
   if (m >= 0) { sel(m + 1); key('e'); }
 }
-static void wifiRow(int w) { sel(ui::hostWifiRow(w)); }
+// Put the cursor on a row of the connectivity page. The rows change with the link mode.
+static void connRow(int c) { sel(ui::hostConnRow(c)); }
 
 int main(int argc, char **argv) {
   if (argc < 4) { fprintf(stderr, "usage: uisim <lang> <rotation> <outdir> [colour scheme]\n"); return 2; }
@@ -381,7 +453,7 @@ int main(int argc, char **argv) {
   sc.frameAge = 12 * 86400; sc.est = 59000000; sc.wifi = wifimgr::State::Off; sc.creds = false; sc.alarmOn = false;
   shot("home_holdover_days");
   sc.st = discipline::State::Locked; sc.frameAge = 13; sc.est = 400; sc.quality = 4; sc.coherence = 0.9f; sc.wifi = wifimgr::State::Connected; sc.creds = true; sc.alarmOn = true;
-  // every signal level in every sync state, with the longest values
+  // each signal level in each sync state, with the longest values
   for (int st = 0; st < 4; st++)
     for (int q = 0; q <= 5; q++) {
       sc.st = st == 0 ? discipline::State::Searching : st == 1 ? discipline::State::Provisional : discipline::State::Locked;
@@ -394,53 +466,118 @@ int main(int argc, char **argv) {
     }
   sc.st = discipline::State::Locked; sc.frameAge = 13; sc.est = 400; sc.quality = 4; sc.coherence = 0.9f; sc.wifi = wifimgr::State::Connected;
   sc.battery = 2;
-  sc.ringing = 2; shot("ring_test"); sc.ringing = 1; shot("ring_alarm"); sc.ringing = 0; ticks();
+  sc.ringing = 2; shot("ring_test"); sc.ringing = 1; shot("ring_alarm");
+  sc.alarmSec = true; shot("ring_alarm_seconds"); sc.ringing = 0; ticks();
+  // the top line: an alarm with seconds, the other link modes, IPv6 addresses
+  shot("home_alarm_seconds"); sc.alarmSec = false;
+  sc.mode = conn::Mode::Bluetooth; shot("home_bluetooth");
+  sc.mode = conn::Mode::Off; shot("home_link_off");
+  sc.mode = conn::Mode::Wifi; sc.v4 = false; sc.v6 = 1; shot("home_ipv6");
+  sc.v6global = false; shot("home_ipv6_local"); sc.alarmOn = false; shot("home_ipv6_local_wide");
+  sc.v6global = true; shot("home_ipv6_wide");
+  sc.alarmOn = true; sc.v4 = true; sc.v6 = 0;
 
   menu(); sel(M_ROT + 1); shot("menu_rotation");
-  if (portrait) goto done; // menus are always landscape and were walked at 0 and 180
+  if (portrait) goto done; // the menus are always landscape: rotations 0 and 2 test them
 
-  // --- menu: every row ---
+  // --- menu: each row ---
   sel(1); shot("menu_1"); sel(M_FLASH + 1); shot("menu_2");
   sc.alarmOn = false; sc.wifi = wifimgr::State::Off; sc.creds = false;
   sel(1); shot("menu_1_nothing_set");
   sc.alarmOn = true; sc.wifi = wifimgr::State::Connected; sc.creds = true;
 
-  // --- WiFi ---
-  menu(M_WIFI); expect(P_WIFI, "wifi");
-  shot("wifi_dhcp"); wifiRow(W_FORGET); shot("wifi_dhcp_2");
-  sc.dhcp = false; sel(1); shot("wifi_static"); wifiRow(W_FORGET); shot("wifi_static_2");
+  // --- connectivity: WiFi ---
+  menu(M_CONN); expect(P_CONN, "connectivity");
+  shot("conn_wifi"); connRow(C_FORGET); shot("conn_wifi_2");
   for (int st = 0; st < 3; st++) {
     sc.wifi = st == 0 ? wifimgr::State::Connecting : st == 1 ? wifimgr::State::Failed : wifimgr::State::Off;
-    sel(1); shot(st == 0 ? "wifi_connecting" : st == 1 ? "wifi_failed" : "wifi_idle");
+    sel(1); shot(st == 0 ? "conn_wifi_connecting" : st == 1 ? "conn_wifi_failed" : "conn_wifi_idle");
   }
-  sc.wifi = wifimgr::State::Off; sc.creds = false; sel(1); shot("wifi_not_set");
+  sc.wifi = wifimgr::State::Off; sc.creds = false; sel(1); shot("conn_wifi_not_set");
   sc.wifi = wifimgr::State::Connected; sc.creds = true;
-  for (int w = W_IP; w <= W_DNS; w++) {
-    wifiRow(w); key('e'); expect(P_IP, "ip editor");
-    char n[32]; snprintf(n, sizeof(n), "ip_editor_%d", w - W_IP); shot(n);
-    if (w == W_IP) { key('e'); shot("ip_editor_edit"); key('h'); }
-    key('h'); expect(P_WIFI, "ip editor left");
+  sc.ntpAll = true; sc.v6 = 1; sel(1); shot("conn_wifi_everything_on");
+  sc.v4 = false; sel(1); shot("conn_wifi_ipv6_only"); sc.v6global = false; shot("conn_wifi_ipv6_local");
+  sc.v6global = true; sc.v4 = true; sc.ntpAll = false; sc.v6 = 0;
+  connRow(C_MODE); key('e'); expect(P_CHOICE, "link choice"); shot("conn_mode_choice"); key('h'); expect(P_CONN, "link choice left");
+
+  // IPv4
+  connRow(C_V4); key('e'); expect(P_V4, "ipv4"); shot("ipv4_dhcp");
+  sc.v4 = false; sel(1); shot("ipv4_off"); sc.v4 = true;
+  sc.dhcp = false; sel(1); shot("ipv4_static");
+  for (int w = V4_IP; w <= V4_DNS; w++) {
+    sel(ui::hostV4Row(w)); key('e'); expect(P_IP, "ip editor");
+    char n[32]; snprintf(n, sizeof(n), "ip_editor_%d", w - V4_IP); shot(n);
+    if (w == V4_IP) { key('e'); shot("ip_editor_edit"); key('h'); }
+    key('h'); expect(P_V4, "ip editor left");
   }
-  wifiRow(W_PSAVE); key('e'); shot("wifi_psave_toggled");
-  wifiRow(W_FORGET); key('e'); expect(P_CONFIRM, "forget"); shot("wifi_forget_confirm"); turn(1); shot("wifi_forget_confirm_2"); key('h');
-  wifiRow(W_PASSWORD); key('e'); expect(P_TEXT, "change password"); shot("keyboard_password");
+  sel(1); key('e'); expect(P_CHOICE, "ipv4 choice"); shot("ipv4_choice");
+  sel(1); key('e'); expect(P_CONFIRM, "both off"); shot("both_off_confirm"); turn(1); shot("both_off_confirm_2"); key('h');
+  sc.dhcp = true; key('h'); expect(P_CONN, "ipv4 left");
+
+  // IPv6
+  connRow(C_V6); key('e'); expect(P_V6, "ipv6"); shot("ipv6_off");
+  sc.v6 = 1; sel(1); shot("ipv6_auto"); sc.v6global = false; shot("ipv6_auto_local");
+  sc.wifi = wifimgr::State::Connecting; shot("ipv6_auto_no_address"); sc.wifi = wifimgr::State::Connected; sc.v6global = true;
+  sel(1); key('e'); expect(P_CHOICE, "ipv6 choice"); shot("ipv6_choice"); key('h');
+  sc.v6 = 2; sel(1); shot("ipv6_static");
+  sel(2); key('e'); expect(P_IP6, "ipv6 keypad"); shot("ipv6_keypad_full_address");
+  sel(18); for (int i = 0; i < 39; i++) key('e'); // delete all 39 characters
+  shot("ipv6_keypad_empty");
+  sel(2); key('e'); sel(20); key('e'); shot("ipv6_keypad_incomplete"); sel(18); key('e');
+  sel(19); key('e'); shot("ipv6_keypad_prefix");
+  sel(1); key('e'); sel(17); key('e'); shot("ipv6_keypad_gap"); key('e'); shot("ipv6_keypad_one_gap_only");
+  sel(13); key('e'); sel(20); shot("ipv6_keypad_ok");
+  sel(18); for (int i = 0; i < 39; i++) key('e');
+  sel(15); for (int i = 0; i < 40; i++) key('e'); // enter f until full: the keypad starts each new group
+  shot("ipv6_keypad_no_room");
+  key('h'); expect(P_V6, "ipv6 keypad left");
+  sc.v6 = 0; key('h'); expect(P_CONN, "ipv6 left");
+
+  // NTP modes
+  connRow(C_NTP); key('e'); expect(P_NTP, "ntp"); shot("ntp"); sc.ntpAll = true; sel(4); shot("ntp_all");
+  sc.v4 = false; sc.v6 = 1; shot("ntp_no_ipv4"); sc.v4 = true; sc.v6 = 0;
+  key('e'); expect(P_CHOICE, "ntp interval"); shot("ntp_interval"); key('h');
+  sc.ntpAll = false; key('h'); expect(P_CONN, "ntp left");
+
+  connRow(C_PSAVE); key('e'); shot("conn_psave_toggled");
+  connRow(C_FORGET); key('e'); expect(P_CONFIRM, "forget"); shot("wifi_forget_confirm"); turn(1); shot("wifi_forget_confirm_2"); key('h');
+  connRow(C_PASSWORD); key('e'); expect(P_TEXT, "change password"); shot("keyboard_password");
   for (int pg = 1; pg < 4; pg++) { sel(-7 + pg); key('e'); char n[32]; snprintf(n, sizeof(n), "keyboard_page_%d", pg); shot(n); }
   sel(-1); key('e'); shot("keyboard_too_short");
   sel(0); key('e'); key('h'); expect(P_CONFIRM, "discard"); shot("discard_confirm"); turn(1); key('e');
-  expect(P_WIFI, "password left");
-  wifiRow(W_NETWORK); key('e'); expect(P_SCAN, "scan"); shot("wifi_scan"); sel(6); shot("wifi_scan_2");
+  expect(P_CONN, "password left");
+  connRow(C_NETWORK); key('e'); expect(P_SCAN, "scan"); shot("wifi_scan"); sel(6); shot("wifi_scan_2");
   key('e'); expect(P_TEXT, "hidden ssid"); shot("keyboard_ssid");
   sel(0); for (int i = 0; i < 32; i++) key('e');
   sel(3); key('e'); shot("keyboard_full");
   sel(-1); key('e'); expect(P_CONFIRM, "hidden confirm"); shot("hidden_confirm");
   key('e'); expect(P_TEXT, "hidden password"); shot("keyboard_hidden_password");
-  sc.dhcp = true;
+
+  // --- connectivity: Bluetooth, then link off ---
+  sc.mode = conn::Mode::Bluetooth;
+  menu(); sel(1); shot("menu_1_bluetooth");
+  menu(M_CONN); expect(P_CONN, "bluetooth"); shot("conn_bt"); connRow(C_BT_LAST); shot("conn_bt_2");
+  for (int ph = (int)ble::Phase::Starting; ph <= (int)ble::Phase::Setting; ph++) {
+    sc.btPhase = (ble::Phase)ph; sel(1);
+    char n[32]; snprintf(n, sizeof(n), "conn_bt_phase_%d", ph); shot(n);
+  }
+  sc.btPhase = ble::Phase::Idle;
+  connRow(C_BT_INTERVAL); key('e'); expect(P_CHOICE, "bt interval"); shot("bt_interval"); key('h');
+  connRow(C_BT_LAST); key('e'); expect(P_CLOCKS, "clocks"); shot("bt_clocks"); sel(8); shot("bt_clocks_2"); key('h');
+  sc.btFound = -1; connRow(C_BT_LAST); shot("conn_bt_no_round"); key('e'); expect(P_CLOCKS, "no clocks"); shot("bt_clocks_none"); key('h');
+  sc.btSetter = false; sel(1); shot("conn_bt_server_only"); sc.btSetter = true; sc.btFound = 8;
+  sc.mode = conn::Mode::Off;
+  menu(); sel(1); shot("menu_1_link_off");
+  menu(M_CONN); expect(P_CONN, "link off"); shot("conn_off");
+  sc.mode = conn::Mode::Wifi;
 
   // --- alarms ---
   menu(M_ALARMS); expect(P_ALARMS, "alarms"); shot("alarms"); sel(7); shot("alarms_2");
+  sc.alarmSec = true; sel(1); shot("alarms_seconds");
   sel(1); key('e'); expect(P_ALARM, "alarm"); shot("alarm_edit");
   sel(3); for (int i = 0; i < 4; i++) { char n[32]; snprintf(n, sizeof(n), "alarm_repeat_%d", i); shot(n); key('e'); }
-  sel(2); key('e'); expect(P_TIME, "alarm time"); shot("alarm_time"); key('e'); shot("alarm_time_edit"); key('e'); key('e'); shot("alarm_time_2"); key('h'); key('h');
+  sel(2); key('e'); expect(P_TIME, "alarm time"); shot("alarm_time"); key('e'); shot("alarm_time_minutes"); key('e'); shot("alarm_time_seconds"); key('e'); shot("alarm_time_ok"); turn(1); shot("alarm_time_cancel"); key('e'); key('h');
+  sc.alarmSec = false;
   sc.st = discipline::State::Searching; menu(M_ALARMS); shot("alarms_unlocked"); sc.st = discipline::State::Locked;
 
   // --- time zone, language ---
@@ -455,10 +592,14 @@ int main(int argc, char **argv) {
   menu(M_CAL); expect(P_NUM, "calibration"); shot("calibration"); key('e'); shot("calibration_edit"); key('e'); turn(8); shot("calibration_ok");
 
   // --- sliders ---
-  menu(M_BL); expect(P_SLIDER, "backlight"); shot("backlight");
+  menu(M_BL); expect(P_SCREEN, "screen"); shot("screen");
+  sel(1); key('e'); expect(P_SLIDER, "backlight"); shot("backlight"); key('h');
+  sel(2); key('e'); expect(P_SLIDER, "screen sleep"); shot("sleep_off"); turn(2); shot("sleep_10_s");
+  turn(130); shot("sleep_600_s"); key('h'); expect(P_SCREEN, "screen sleep left");
+  ui::hostSleep(600); sel(2); shot("screen_sleep_set"); menu(); sel(M_BL + 1); shot("menu_sleep_set"); ui::hostSleep(0);
   menu(M_VOL); expect(P_SLIDER, "adc level"); shot("adc_level");
 
-  // --- status pages: every state, small and huge counters ---
+  // --- status pages: each state, small counters and very large counters ---
   menu(M_INFO); expect(P_INFO, "info");
   for (int i = 0; i < 5; i++) { sel(i); char n[32]; snprintf(n, sizeof(n), "info_%d", i + 1); shot(n); }
   sc.big = 3999999999u; sc.frameAge = 12 * 86400; sc.est = 59000000;
@@ -470,11 +611,20 @@ int main(int argc, char **argv) {
   sc.wifi = wifimgr::State::Off; sc.creds = false; sel(2); shot("info_3_off");
   sc.st = discipline::State::Locked; sc.frameAge = 13; sc.est = 400; sc.coherence = 0.9f; sc.quality = 4; sc.wifi = wifimgr::State::Connected; sc.creds = true;
   sc.dhcp = false; sel(2); shot("info_3_static"); sc.dhcp = true;
+  sc.v6 = 1; sel(2); shot("info_3_dual_stack"); sc.v6 = 2; shot("info_3_ipv6_static");
+  sc.v4 = false; sc.v6 = 1; shot("info_3_ipv6_only"); sc.v6global = false; shot("info_3_ipv6_local");
+  sc.wifi = wifimgr::State::Connecting; shot("info_3_ipv6_connecting"); sc.wifi = wifimgr::State::Connected;
+  sc.v6global = true; sc.v4 = true; sc.v6 = 0;
+  sc.mode = conn::Mode::Bluetooth; shot("info_3_bluetooth"); sc.btFound = -1; shot("info_3_bluetooth_no_round");
+  sc.btSetter = false; shot("info_3_bluetooth_server_only"); sc.btSetter = true; sc.btFound = 8;
+  sc.btPhase = ble::Phase::NoTime; shot("info_3_bluetooth_no_time"); sc.btPhase = ble::Phase::Idle;
+  sc.mode = conn::Mode::Off; shot("info_3_link_off"); sc.mode = conn::Mode::Wifi;
 
   // --- restart, update ---
   menu(M_RESTART); expect(P_CONFIRM, "restart"); shot("restart_confirm");
   menu(M_FLASH); expect(P_CONFIRM, "update"); shot("update_confirm");
 
+  // Print each problem one time. The exit code is 1 if there is a problem.
 done:
   std::sort(problems.begin(), problems.end());
   problems.erase(std::unique(problems.begin(), problems.end()), problems.end());

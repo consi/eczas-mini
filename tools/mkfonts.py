@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Generate src/Fonts.h: the UI fonts as 1-bit GFX fonts with Latin, Latin
-Extended-A and Cyrillic (the display library's own fonts are ASCII only).
+"""Write src/Fonts.h: the UI fonts as GFX fonts with 1 bit for each pixel.
+The fonts have Latin, Latin Extended-A and Cyrillic characters.
+The fonts of the display library have ASCII characters only.
 
   tools/mkfonts.py [--ttf /path/to/LiberationSans-Regular.ttf]
 
-Needs Pillow. The glyphs are rendered from Liberation Sans (SIL Open Font
-License 1.1); the output is committed, so this only runs when fonts change.
+The script needs the Pillow library. It draws the glyphs from Liberation Sans
+(SIL Open Font License 1.1). src/Fonts.h is in the repository.
+Run the script only when the fonts change.
 """
 import argparse
 import os
@@ -13,29 +15,37 @@ from PIL import ImageFont
 
 from fontspec import PPEM, RANGES, TTF
 
+# The first and the last code point of the glyph table.
 FIRST, LAST = RANGES[0][0], RANGES[-1][1]
 
 
+# Return True when the fonts must have this code point.
 def wanted(cp):
     return any(lo <= cp <= hi for lo, hi in RANGES)
 
 
+# Make one font of `ppem` pixels. Return (C source text, size of the bitmaps in bytes).
+# A glyph entry is (bitmap offset, width, height, x advance, x offset, y offset).
 def build(ttf, name, ppem):
     font = ImageFont.truetype(ttf, ppem)
     bitmap = bytearray()
     glyphs = []
     for cp in range(FIRST, LAST + 1):
         ch = chr(cp)
+        # A code point between the ranges gets an empty glyph: the table has no gaps.
         if not wanted(cp):
             glyphs.append((len(bitmap), 0, 0, 0, 0, 0))
             continue
         adv = int(round(font.getlength(ch)))
         mask = font.getmask(ch, mode="1")
         w, h = mask.size
+        # A glyph without pixels (a space) has only an advance.
         if w == 0 or h == 0:
             glyphs.append((len(bitmap), 0, 0, adv, 0, 0))
             continue
+        # Get the offset of the top left corner of the glyph from the baseline start.
         x0, y0, _, _ = font.getbbox(ch, mode="1", anchor="ls")
+        # Pack the pixels row by row, 8 in each byte, first pixel in the top bit.
         off = len(bitmap)
         acc, nbits = 0, 0
         for y in range(h):
@@ -48,6 +58,7 @@ def build(ttf, name, ppem):
         if nbits:
             bitmap.append(acc << (8 - nbits))
         glyphs.append((off, w, h, adv, x0, y0))
+    # Write the C arrays. The line height is ascent plus descent.
     asc, desc = font.getmetrics()
     out = [f"const uint8_t k{name}Bitmaps[] PROGMEM = {{"]
     for i in range(0, len(bitmap), 20):
@@ -62,6 +73,7 @@ def build(ttf, name, ppem):
     return "\n".join(out), len(bitmap)
 
 
+# Make each font size from fontspec.PPEM and write src/Fonts.h.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ttf", default=TTF)

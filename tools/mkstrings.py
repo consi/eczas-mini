@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""UI strings: lang/en.json is the master (text + a note for translators),
+"""Check the UI strings and write them into src/Strings.h and src/Strings.cpp.
+lang/en.json is the master: each ID has the English text and a note for translators.
 lang/<code>.json holds {"ID": "translation"} for each other language.
 
-  tools/mkstrings.py            validate everything, write src/Strings.h/.cpp
-  tools/mkstrings.py --check pl validate one language only, write nothing
+  tools/mkstrings.py            check all languages, write src/Strings.h/.cpp
+  tools/mkstrings.py --check pl check one language, write nothing
 
-Checks: every ID present, printf placeholders and {tokens} identical to the
-English text, only characters the fonts have, and the pixel widths named in
-the notes ("max 150 px"; font from the note: small / LARGE, medium otherwise).
-Needs Pillow for the width check.
+The checks: each ID is present. The printf placeholders and the {tokens} agree
+with the English text. The fonts have all the characters. The text is not wider
+than the limit in the note ("max 150 px"). The note also selects the font:
+small, LARGE, or medium when it gives no size.
+The width check needs the Pillow library.
 """
 import json
 import os
@@ -18,12 +20,14 @@ import sys
 from fontspec import PPEM, RANGES, TTF
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-LANGS = ["en", "pl", "de", "cs", "sk", "uk", "lt", "lv"]  # order = saved index: append only
+LANGS = ["en", "pl", "de", "cs", "sk", "uk", "lt", "lv"]  # saved index: add at the end only
 SPEC = r"%[-+ 0#]*\d*(?:\.\d+)?l?[dusfc%]|\{[A-Za-z]\}"  # a printf placeholder or a {token}
 
-_fonts = {}
+_fonts = {}  # loaded fonts, by size name
 
 
+# Return the width of the text in pixels in the font "small", "medium" or "large".
+# Add the rounded advance of each character, as tools/mkfonts.py stores it.
 def width(text, size):
     from PIL import ImageFont
     if size not in _fonts:
@@ -31,12 +35,13 @@ def width(text, size):
     return sum(int(round(_fonts[size].getlength(c))) for c in text)
 
 
+# Return all the placeholders and tokens of the text, in sequence.
 def specs(text):
     return re.findall(SPEC, text)
 
 
 def sample(text):
-    """Fill placeholders with typical worst-case values for the width check."""
+    """Replace each placeholder and token with a long typical value for the width check."""
     def rep(m):
         s = m.group(0)
         if s == "%%":
@@ -50,23 +55,29 @@ def sample(text):
     return re.sub(SPEC, rep, text)
 
 
+# Read lang/<code>.json.
 def load(code):
     with open(os.path.join(ROOT, "lang", code + ".json"), encoding="utf-8") as f:
         return json.load(f)
 
 
-# Hardware and protocol jargon is never translated or transliterated; a
-# translation must carry every such term its English master has.
+# Technical terms that stay the same in all languages. A translation must
+# contain each of these terms that the English text contains.
 JARGON = ["ADC", "PPS", "NMEA", "NTP", "DHCP", "DNS", "SSID", "USB", "IP", "UTC", "RS", "HOLDOVER",
-          "dB", "dBm", "Hz", "kHz", "ppm", "ms", "µs", "bootloader", "firmware", "e-Czas"]
+          "dB", "dBm", "Hz", "kHz", "ppm", "ms", "µs", "bootloader", "firmware", "e-Czas",
+          "IPv4", "IPv6", "SLAAC", "unicast", "Broadcast", "Multicast"]
 
 
+# Return True when the text contains the term as a full word.
+# "bootloader" and "firmware" can have any letter case and a grammatical ending.
 def has_term(term, text):
     flags = re.I if term in ("bootloader", "firmware") else 0
-    tail = r"" if term in ("bootloader", "firmware") else r"(?![A-Za-z])"  # allow case endings
+    tail = r"" if term in ("bootloader", "firmware") else r"(?![A-Za-z])"  # permit a grammatical ending
     return re.search(r"(?<![A-Za-z])" + re.escape(term) + tail, text, flags) is not None
 
 
+# Check one language table against the master. Return a list of problem texts.
+# day_month(format) gives the longest date for a DATE_ string.
 def check(master, table, day_month=None):
     problems = []
     for sid, m in master.items():
@@ -77,17 +88,21 @@ def check(master, table, day_month=None):
         if not isinstance(t, str) or t == "":
             problems.append(f"{sid}: empty")
             continue
+        # The same placeholders and tokens. The printf placeholders also in the same sequence.
         if sorted(specs(t)) != sorted(specs(m["text"])) or \
                 [s for s in specs(t) if s.startswith("%")] != [s for s in specs(m["text"]) if s.startswith("%")]:
             problems.append(f"{sid}: placeholders {specs(t)} differ from English {specs(m['text'])} (same ones, same order)")
+        # The technical terms. For "firmware", a local form of the word is also correct.
         for term in JARGON:
             if has_term(term, m["text"]) and not has_term(term, t) \
                     and not (term == "firmware" and re.search("firmwar|firmv|прошив", t.lower())):
                 problems.append(f"{sid}: keep the term \"{term}\" as it is: \"{t}\"")
+        # Only characters that the fonts have.
         bad = [c for c in t if not any(lo <= ord(c) <= hi for lo, hi in RANGES)]
         if bad:
             problems.append(f"{sid}: characters not in the fonts: {' '.join(sorted(set(bad)))} "
                             f"(use ASCII quotes, hyphen and three dots)")
+        # The width limit from the note. HINT_ strings always use the small font.
         mx = re.search(r"max (\d+) px", m["note"])
         if mx:
             size = "small" if "small font" in m["note"].lower() or sid.startswith("HINT_") else \
@@ -104,6 +119,8 @@ def check(master, table, day_month=None):
     return problems
 
 
+# Return a function that fills a date format with the names of this language.
+# It tries each day name and month name and returns the widest date.
 def longest_date(table):
     def f(fmt):
         size = "medium"
@@ -119,6 +136,8 @@ def longest_date(table):
     return f
 
 
+# Return the text as a C string literal. Write each byte that is not printable ASCII
+# as an octal escape, so that the source file stays ASCII.
 def cstr(s):
     out = []
     for b in s.encode("utf-8"):
@@ -132,12 +151,14 @@ def cstr(s):
     return '"' + "".join(out) + '"'
 
 
+# Check the languages, then write the two source files. Return 1 if a check fails.
 def main():
     master = load("en")
     only = sys.argv[2] if len(sys.argv) > 2 and sys.argv[1] == "--check" else None
     tables, failed = {}, False
     for code in ([only] if only else LANGS):
         path = os.path.join(ROOT, "lang", code + ".json")
+        # A language without a file uses the English text for all strings.
         if not os.path.exists(path):
             print(f"{code}: no lang/{code}.json yet (English is used)")
             tables[code] = {}
@@ -154,6 +175,7 @@ def main():
     if only:
         return 1 if failed else 0
 
+    # Strings.h: one enum value for each ID, and the functions that give the text.
     ids = list(master.keys())
     h = ["// Generated by tools/mkstrings.py from lang/*.json - do not edit.", "#pragma once", "",
          "#include <stdint.h>", "", "enum Str : uint16_t {"]
@@ -162,6 +184,7 @@ def main():
           "// Text of a string in the current language (UTF-8).",
           "const char *T(Str id);", "inline const char *T(int id) { return T((Str)id); }",
           "const char *langName(int lang); // in that language", "void setLanguage(int lang);", "int language();", ""]
+    # Strings.cpp: one table for each language. A missing translation gets the English text.
     c = ["// Generated by tools/mkstrings.py from lang/*.json - do not edit.", "#include <stdint.h>",
          '#include "Strings.h"', "", "namespace {", ""]
     for code in LANGS:

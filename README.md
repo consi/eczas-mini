@@ -13,8 +13,10 @@ The picture shows the radio with a BB Antenna loop. The clock is synchronized to
 
 - The display shows the time, the date and the quality of the synchronization.
 - The USB serial port sends NMEA 0183 sentences and a PPS pulse on the DCD line.
-- The radio is an NTP server on the WiFi network.
-- The clock has six alarms.
+- The radio is an NTP server on the WiFi network, with IPv4 and IPv6.
+- The radio gives the time to Bluetooth devices and sets Bluetooth clocks.
+- The clock has six alarms. Reception continues while an alarm sounds.
+- The display can switch off after a set time to save the battery.
 - You can set the time zone, the language and the colour scheme.
 - You can turn the display in steps of 90 degrees.
 
@@ -22,11 +24,12 @@ The picture shows the radio with a BB Antenna loop. The clock is synchronized to
 
 - ATS-Mini radio with ESP32-S3-WROOM-1 N16R8 and SI4732-A10.
 - A long-wave antenna for 225 kHz.
-- The "1-pin mod". The firmware does not operate without it.
+- The "1-pin mod". The firmware does not operate without it. Radios of hardware revision V4 and later have it from the factory. Earlier revisions need it.
 
 ### 1-pin mod
 
 The mod sends the audio output of the SI4732 to an analog input of the ESP32-S3.
+Do this procedure only on a radio earlier than revision V4.
 
 1. Open the radio.
 2. Solder one end of a thin insulated wire to the LOUT pin of the SI4732. This is the corner pin where the brown wire starts in the picture.
@@ -47,7 +50,7 @@ The mod sends the audio output of the SI4732 to an analog input of the ESP32-S3.
 
 ## Operation
 
-The knob is the only control.
+The knob is the only control. The top right corner of the main screen shows the battery level.
 
 | Action | Result |
 |---|---|
@@ -97,10 +100,58 @@ Host commands:
 
 End each command that has a value with a new line.
 
+### Connectivity
+
+The radio uses one radio link at a time. Select it in the settings, in `Connectivity`, row `Mode`: off, Bluetooth or WiFi.
+
 ### NTP
 
-Connect the radio to WiFi in the settings. Then use its IP address as an NTP server.
+Set the mode to WiFi and select a network. Then use the address of the radio as an NTP server.
 The server reports stratum 1 when the clock is synchronized. It reports "not synchronized" when the estimated error is more than 1 s.
+
+IPv4 and IPv6 have separate settings. You can use the two together or only one of them.
+
+| Setting | IPv4 | IPv6 |
+|---|---|---|
+| off | No IPv4 address. | No IPv6 address. |
+| automatic | The network gives the address (DHCP). | The radio makes the address from the router advertisements (SLAAC). |
+| static | You set the address, the netmask, the gateway and the DNS server. | You set the address. The prefix length is 64. The router comes from the router advertisements. |
+
+To type an IPv6 address:
+
+- Type each group without its leading zeros. The key `:` starts the next group.
+- The key `::` replaces the groups that are zero. You can use it one time.
+- The key `prefix` writes the network part of the current address.
+- The line below the address shows all eight groups.
+
+You can switch each NTP mode on and off.
+
+| Mode | Function |
+|---|---|
+| unicast | The server answers the requests of clients. |
+| Broadcast | The server sends the time to the broadcast address of the IPv4 subnet. |
+| Multicast | The server sends the time to the groups 224.0.1.1 and ff02::101. |
+
+Broadcast and multicast packets go out every 16, 32 or 64 seconds, and only when the clock is synchronized.
+
+### Bluetooth
+
+Set the mode to Bluetooth. The radio uses the Current Time Service (0x1805). The time is the local time of the selected time zone.
+
+| Function | Result |
+|---|---|
+| Time server | The radio has the service. A phone or a watch connects and reads the time. |
+| Set clocks | The radio looks for nearby devices that have the service, connects to each device and writes the time. It repeats this every 15 minutes, 1 hour, 6 hours or 24 hours. |
+
+The two functions operate only when the clock is synchronized.
+
+## Alarms
+
+An alarm has hours, minutes and seconds.
+
+The speaker and the receiver use the same audio line. A time frame uses the first two seconds of each 3-second period.
+When the clock is synchronized, the alarm beeps only in the last second, thus reception continues.
+When the clock is not synchronized, the sound is continuous and reception stops for that time.
 
 ## Calibration
 
@@ -146,8 +197,12 @@ To change or add a text:
 | `src/Eczas.*` | Reception control, delay settings, signal quality. |
 | `src/Discipline.*` | Clock: offset and crystal error from the frames. |
 | `src/SerialOut.*` | NMEA and PPS on USB. |
-| `src/NtpServer.*` | NTP server. |
-| `src/WifiMgr.*` | WiFi connection. |
+| `src/NtpServer.*` | NTP server: unicast, broadcast, multicast. |
+| `src/Conn.*` | Selection of the radio link: off, Bluetooth, WiFi. |
+| `src/WifiMgr.*` | WiFi connection, IPv4 and IPv6 settings. |
+| `src/Ip6Text.h` | IPv6 addresses as text. |
+| `src/Ble.*` | Bluetooth Current Time Service: time server and clock setter. |
+| `src/Battery.*` | Battery voltage. |
 | `src/Alarm.*` | Alarms and alarm sound. |
 | `src/Ui.*` | Display and knob. |
 | `src/Radio.*` | SI4732 control. |

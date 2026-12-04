@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""On-air verification of eczas-mini against the GUM NTP servers
-(tempus1.gum.gov.pl / tempus2.gum.gov.pl - the same official Polish time that
-e-Czas broadcasts).
+"""Compare the time outputs of the ats-mini with the GUM NTP servers.
+The servers tempus1.gum.gov.pl and tempus2.gum.gov.pl give the official Polish
+time. e-Czas transmits the same time.
 
-Measures, without trusting the host clock:
-  * host <-> tempus offset (best-RTT of several NTP exchanges, refreshed)
-  * NMEA sentence arrival delay vs its timestamp
-  * PPS (DCD) edge phase vs UTC: mean/std/min/max
-  * optionally the radio's own NTP server vs tempus (--radio-ntp IP)
+The script does not trust the host clock. It measures:
+  * the offset between the host clock and tempus (refreshed during the run)
+  * the delay between the time in each NMEA sentence and its arrival
+  * the phase of each PPS edge against UTC: mean, std, min, max
+    (PPS: one pulse each second, sent on the DCD line of the USB serial port)
+  * optionally the NTP server of the ats-mini against tempus (--radio-ntp IP)
 
 Usage: sudo python3 tools/verify_time.py [--port /dev/ttyACM0] [--duration 120]
                                          [--radio-ntp 192.168.1.50]
-Stdlib only.
+The script uses only the Python standard library.
 """
 
 import argparse
@@ -27,14 +28,17 @@ import termios
 import threading
 import time
 
+# Linux ioctl number that reads the modem status lines, and the bit of the DCD line.
 TIOCMGET = 0x5415
 TIOCM_CD = 0x040
 
+# A 48-byte NTP request. The first byte 0x23 means version 4, client mode.
 NTP_PACKET = b"\x23" + 47 * b"\0"
 
 
 def ntp_query(host, timeout=2.0):
-    """One NTP exchange. Returns (offset_s, delay_s): utc = host_time + offset."""
+    """Do one NTP exchange. Return (offset_s, delay_s). UTC = host time + offset_s.
+    delay_s is the round trip time in the network."""
     addr = (socket.gethostbyname(host), 123)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(timeout)
@@ -47,15 +51,19 @@ def ntp_query(host, timeout=2.0):
         s.close()
     if len(data) < 48:
         raise RuntimeError("short NTP reply")
+    # Read an NTP timestamp (32-bit seconds, 32-bit fraction) as Unix time.
+    # 2208988800 is the number of seconds from 1900 to 1970.
     def ts(off):
         sec, frac = struct.unpack("!II", data[off:off + 8])
         return sec - 2208988800 + frac / 2**32
+    # t1: the host sends. t2: the server receives. t3: the server sends. t4: the host receives.
     t2, t3 = ts(32), ts(40)
     return ((t2 - t1) + (t3 - t4)) / 2, (t4 - t1) - (t3 - t2)
 
 
 def best_offset(host, tries=8, timeout=2.0, pause=0.05):
-    """The exchange with the shortest round trip out of `tries`: (offset_s, delay_s)."""
+    """Do `tries` NTP exchanges. Return (offset_s, delay_s) of the one with the shortest
+    round trip. That exchange has the smallest error from network delay."""
     best = None
     for _ in range(tries):
         try:
@@ -71,12 +79,13 @@ def best_offset(host, tries=8, timeout=2.0, pause=0.05):
 
 
 class TempusRef:
-    """Host-clock -> UTC mapping from tempus1/2, refreshed periodically."""
+    """Convert host time to UTC with an offset from tempus1 or tempus2."""
 
     def __init__(self):
         self.offset = None
         self.src = ""
 
+    # Measure the offset again. Use tempus1. If tempus1 does not reply, use tempus2.
     def refresh(self):
         errs = []
         for host in ("tempus1.gum.gov.pl", "tempus2.gum.gov.pl"):
@@ -89,8 +98,8 @@ class TempusRef:
         raise RuntimeError("; ".join(errs))
 
     def start_background(self, period=15.0):
-        """Keep the offset fresh from a thread: the DCD poll loop must not block
-        (a blocked loop misses 100 ms PPS pulses)."""
+        """Refresh the offset from a thread, one time each `period` seconds.
+        The DCD poll loop must not stop: a PPS pulse is only 100 ms long."""
         def run():
             while True:
                 time.sleep(period)
@@ -106,22 +115,26 @@ class TempusRef:
         return host_time + self.offset
 
 
+# Open the serial port in raw mode and without blocking. Return the file descriptor.
+# Raw mode has no echo: an echo sends the output of the ats-mini back as commands.
 def open_port(path):
     fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     attrs = termios.tcgetattr(fd)
-    attrs[4] = attrs[5] = termios.B115200  # nominal; USB CDC ignores it
-    attrs[3] = 0                           # raw-ish: no echo/canonical
-    attrs[1] = 0
+    attrs[4] = attrs[5] = termios.B115200  # USB serial ignores the speed
+    attrs[3] = 0                           # local flags: no echo, no line mode
+    attrs[1] = 0                           # output flags: send bytes unchanged
     termios.tcsetattr(fd, termios.TCSANOW, attrs)
     return fd
 
 
+# Return True when the DCD line is active.
 def dcd(fd):
     return bool(struct.unpack("I", fcntl.ioctl(fd, TIOCMGET, struct.pack("I", 0)))[0] & TIOCM_CD)
 
 
 def parse_rmc(line):
-    """$GNRMC,hhmmss.ss,A,...,ddmmyy,... -> epoch or None."""
+    """Read the time of "$GNRMC,hhmmss.ss,A,...,ddmmyy,..." as Unix seconds.
+    Return None when the sentence is bad or its status is not "A" (valid)."""
     f = line.split(",")
     if len(f) < 10 or not f[1] or not f[9]:
         return None
@@ -136,9 +149,10 @@ def parse_rmc(line):
 
 
 def ntp_compare(ref, ip, rounds=3):
-    """Radio NTP vs tempus. WiFi adds asymmetric delay, so each round keeps the
-    exchange with the shortest round trip; both offsets are relative to the host
-    clock, so their difference is radio minus tempus."""
+    """Compare the NTP server of the ats-mini with tempus and print the results.
+    WiFi delay is not equal in the two directions. Thus each round uses the exchange
+    with the shortest round trip. The two offsets are relative to the host clock.
+    Their difference is the ats-mini time minus the tempus time."""
     diffs = []
     stamps = []
     for _ in range(rounds):
@@ -158,7 +172,8 @@ def ntp_compare(ref, ip, rounds=3):
     if diffs:
         print(f"radio NTP vs tempus, median of {len(diffs)}: {statistics.median(diffs):+.2f} ms")
     if len(diffs) >= 6 and stamps[-1] - stamps[0] >= 60:
-        # least-squares slope: ms per second = 1000 ppm
+        # Find the drift: fit a line to the differences with least squares.
+        # The slope is in ms per second. 1 ms per second = 1000 ppm (parts per million).
         n = len(diffs)
         mx, my = sum(stamps) / n, sum(diffs) / n
         slope = sum((x - mx) * (y - my) for x, y in zip(stamps, diffs)) / sum((x - mx) ** 2 for x in stamps)
@@ -168,6 +183,7 @@ def ntp_compare(ref, ip, rounds=3):
     return 0
 
 
+# Run the measurement and print the results. Return 0 when the PPS is stable, 1 when it is not.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="/dev/ttyACM0")
@@ -183,6 +199,7 @@ def main():
                     help="skip the serial port: compare only the radio's NTP server (radio on battery, on WiFi)")
     args = ap.parse_args()
 
+    # Setting mode: send one command (C, L or D), print the last reply line, then stop.
     if args.set_cal is not None or args.set_drift is not None or args.set_locator:
         fd = open_port(args.port)
         if args.set_cal is not None:
@@ -199,6 +216,7 @@ def main():
         os.close(fd)
         return 0
 
+    # Get the UTC reference from tempus.
     ref = TempusRef()
     ref.refresh()
     ref.start_background()
@@ -211,7 +229,7 @@ def main():
         return ntp_compare(ref, args.radio_ntp, rounds=max(3, int(args.duration / 10)))
 
     fd = open_port(args.port)
-    # drop whatever queued up in the tty before we started timing
+    # For 1.5 s, discard the old data in the port. Its arrival times are not valid.
     t_flush = time.monotonic() + 1.5
     while time.monotonic() < t_flush:
         try:
@@ -222,19 +240,20 @@ def main():
 
     line = bytearray()
     prev_dcd = dcd(fd)
-    edges = []        # utc of DCD rising edges
-    nmea = []         # (sentence epoch, arrival utc)
+    edges = []        # UTC of each DCD rising edge
+    nmea = []         # (time in the sentence, UTC of its arrival)
     t_end = time.monotonic() + args.duration
     last_stat = 0.0
 
     while time.monotonic() < t_end:
-        # DCD edge poll (~100 us)
+        # Poll the DCD line about each 100 us. Record the UTC of each rising edge.
         d = dcd(fd)
         now = time.time()
         if d and not prev_dcd:
             edges.append(ref.utc(now))
         prev_dcd = d
 
+        # Read the serial data. Record each valid $GNRMC sentence with its arrival time.
         try:
             chunk = os.read(fd, 256)
         except BlockingIOError:
@@ -256,12 +275,13 @@ def main():
         if not chunk:
             time.sleep(0.0001)
 
+        # Print the progress each 15 s.
         if time.monotonic() - last_stat > 15:
             last_stat = time.monotonic()
             print(f"  ... {len(edges)} PPS edges, {len(nmea)} RMC sentences "
                   f"(ref {ref.src} {ref.offset * 1000:+.2f} ms)")
 
-    # ask the radio for its status line (state, current tau)
+    # Send "s" to get the status line of the ats-mini. The line starts with "# state".
     status = ""
     try:
         os.write(fd, b"s")
@@ -283,7 +303,7 @@ def main():
     if status:
         print(status)
     if nmea:
-        delays = [(arr - ep) * 1000 for ep, arr in nmea]  # ms after the second
+        delays = [(arr - ep) * 1000 for ep, arr in nmea]  # ms after the UTC second
         print(f"NMEA: {len(nmea)} sentences, arrival after the UTC second: "
               f"median {statistics.median(delays):.1f} ms, "
               f"mean {statistics.fmean(delays):.1f} ms, "
@@ -293,11 +313,12 @@ def main():
         print("NMEA: no valid RMC sentences received (radio not locked?)")
 
     if edges:
-        phases = [((e % 1.0) * 1e6) for e in edges]  # us within the second
-        # cluster around the circular mean (phase can wrap around 0/1 s)
+        phases = [((e % 1.0) * 1e6) for e in edges]  # us after the start of the second
+        # A phase near 0 s can show as a phase near 1 s. Move each phase that is
+        # more than 0.5 s from the mean by one second, to keep the phases together.
         base = statistics.fmean(phases)
         adj = [p - 1e6 if p - base > 5e5 else p + 1e6 if base - p > 5e5 else p for p in phases]
-        if statistics.fmean(adj) > 5e5:   # just before the second: show as negative
+        if statistics.fmean(adj) > 5e5:   # the edges are before the second: show negative values
             adj = [p - 1e6 for p in adj]
         print(f"PPS (DCD): {len(edges)} edges, phase vs UTC: "
               f"mean {statistics.fmean(adj):.0f} us, "
@@ -305,6 +326,7 @@ def main():
               f"min {min(adj):.0f}, max {max(adj):.0f}")
         med = statistics.median(adj)
         print(f"PPS median {med:+.0f} us ({'late' if med > 0 else 'early'}; includes ~0.1-1 ms of USB latency)")
+        # Give a new calibration value: the current value plus the median, rounded to 100 us.
         m = re.search(r"cal=(-?\d+)us", status)
         d = re.search(r"loc=(\w+) dist=(\d+)km", status)
         if m:
@@ -322,6 +344,7 @@ def main():
     if args.radio_ntp:
         ntp_compare(ref, args.radio_ntp, rounds=3)
 
+    # The result is good when PPS edges arrived and the std of their phase is below 5000 us.
     ok = bool(edges) and statistics.pstdev(phases) < 5000
     print("\nverdict:", "OK-ish" if ok else "NEEDS ATTENTION")
     return 0 if ok else 1

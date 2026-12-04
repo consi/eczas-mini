@@ -1,4 +1,5 @@
-// Host stand-in for the Arduino core: just what src/Ui.cpp touches.
+// Mock (fake part) of the Arduino core for the UI simulator on the PC.
+// It has only the parts that src/Ui.cpp uses. The pins and the timers do nothing.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -19,6 +20,7 @@
 #define pgm_read_byte(p) (*(const uint8_t *)(p))
 #define pgm_read_word(p) (*(const uint16_t *)(p))
 
+// tools/uisim/sim.cpp supplies the simulated time.
 uint32_t millis();
 void delay(uint32_t ms);
 inline int digitalRead(int) { return HIGH; }
@@ -28,6 +30,7 @@ inline void attachInterrupt(int, void (*)(), int) {}
 inline void ledcAttach(int, int, int) {}
 inline void ledcWrite(int, int) {}
 
+// The serial port: it discards all output.
 struct SerialMock {
   void printf(const char *, ...) {}
   void print(const char *) {}
@@ -36,6 +39,7 @@ struct SerialMock {
 };
 extern SerialMock Serial;
 
+// The chip: fixed memory numbers in bytes for the status page.
 struct EspMock {
   void restart() {}
   uint32_t getFreeHeap() { return 187 * 1024; }

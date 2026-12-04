@@ -1,3 +1,6 @@
+// e-Czas service. It sends the 6 kHz audio samples from the capture to the demodulator.
+// It decodes each frame, calculates the start time of the frame and gives it to the discipline.
+// It also holds the receiver delay settings, the reception statistics and the history.
 #include "Eczas.h"
 #include "Capture.h"
 #include "Demod.h"
@@ -9,8 +12,8 @@
 #include <math.h>
 #include <string.h>
 
-// Reject frames older than the firmware build day (spec sec. 3 step 7).
-// The Makefile passes -DECZAS_BUILD_EPOCH=$(date +%s); this is the fallback.
+// The decoder rejects frames older than the firmware build day (spec sec. 3 step 7).
+// The Makefile passes -DECZAS_BUILD_EPOCH=$(date +%s). This value is the fallback.
 #ifndef ECZAS_BUILD_EPOCH
 #define ECZAS_BUILD_EPOCH 1796083200UL // 2026-12-01 00:00:00 UTC
 #endif
@@ -20,27 +23,30 @@ namespace {
 
 Demod demod;
 
-// Receiver delay. The defaults are the author's unit and location: a total of
-// 10300 us measured against tempus1.gum.gov.pl (2026-12-02) at JN99MT, 361 km
-// from the transmitter. Recalibrate per unit, set the locator per place.
+// Receiver delay = calibration + propagation, in microseconds (us).
+// The defaults are for the unit and the location of the author. The total of 10300 us was
+// measured against tempus1.gum.gov.pl (2026-12-02) at JN99MT, 361 km from the transmitter.
+// Calibrate each unit again. Set the locator for each location.
 constexpr double kTxLat = 53.0203, kTxLon = 18.2622; // Solec Kujawski mast, JO93DA
 constexpr int32_t kDefaultTotalUs = 10300;
 char loc[7] = "JN99MT"; // always a valid locator: this default or a checked one
 int32_t cal = 0, prop = 0;
 float distKm = 0.0f;
 
+// Converts a 6-character Maidenhead locator to latitude and longitude in degrees.
+// Returns false if the locator is not valid.
 bool parseLocator(const char *s, double &lat, double &lon) {
   if (!s || strlen(s) != 6) return false;
   char a = (char)toupper(s[0]), b = (char)toupper(s[1]), e = (char)toupper(s[4]), f = (char)toupper(s[5]);
   if (a < 'A' || a > 'R' || b < 'A' || b > 'R' || !isdigit(s[2]) || !isdigit(s[3]) ||
       e < 'A' || e > 'X' || f < 'A' || f > 'X') return false;
-  // centre of the subsquare (5' x 2.5')
+  // The result is the centre of the subsquare (5' x 2.5').
   lon = (a - 'A') * 20.0 - 180.0 + (s[2] - '0') * 2.0 + (e - 'A') * (5.0 / 60.0) + 2.5 / 60.0;
   lat = (b - 'A') * 10.0 - 90.0 + (s[3] - '0') * 1.0 + (f - 'A') * (2.5 / 60.0) + 1.25 / 60.0;
   return true;
 }
 
-double kmFromTx(double lat, double lon) { // great circle on the mean sphere
+double kmFromTx(double lat, double lon) { // great circle distance on a sphere, radius 6371 km
   const double r = M_PI / 180.0;
   double dLat = (lat - kTxLat) * r, dLon = (lon - kTxLon) * r;
   double h = sin(dLat / 2) * sin(dLat / 2) + cos(kTxLat * r) * cos(lat * r) * sin(dLon / 2) * sin(dLon / 2);
@@ -52,31 +58,34 @@ bool locatorValid(const char *s) {
   return parseLocator(s, lat, lon);
 }
 
+// Calculates the distance and the propagation delay from the locator in `loc`.
 void applyLocator() {
   double lat, lon;
   parseLocator(loc, lat, lon);
   distKm = (float)kmFromTx(lat, lon);
-  prop = (int32_t)lround(distKm / kKmPerUs); // 3.34 us per km
+  prop = (int32_t)lround(distKm / kKmPerUs); // 3.34 us for each km
 }
 
+// Reception state. The capture task writes it. stats() and quality() read it.
 uint32_t framesOk = 0, framesAided = 0, framesBad = 0, framesOther = 0;
 float lastPeak = 0.0f, lastMatch = 0.0f, marginDb = 0.0f;
-uint32_t epochLast = 0;
-uint32_t lastSignalMs = 0;    // last frame that passed sync+marker (real e-Czas content)
+uint32_t epochLast = 0;       // epoch of the last frame that the discipline used
+uint32_t lastSignalMs = 0;    // millis() of the last frame that passed the sync and 101 checks
 bool seenSignal = false;
 Frame lastFrame;
 bool haveFrame = false;       // lastFrame holds the status bits for predictions
-volatile bool paused = false;
+volatile bool paused = false, blank = false;
 bool wasPaused = false;
-uint32_t schedEpoch = 0;      // slot handed to the demodulator's known-frame search
+uint32_t schedEpoch = 0;      // epoch of the last slot given to the known-frame search
 
 // ---- reception history ----
 struct Bin { uint8_t good, bad; };
 Bin bins[kHistoryBins];
 uint32_t binNo = 0;           // millis() / 30 s of bins[kHistoryBins - 1]
-uint32_t goodMs[24];          // times of the last frames used, for quality()
+uint32_t goodMs[24];          // ring of the millis() of the last used frames, for quality()
 int goodHead = 0, goodCount = 0;
 
+// Moves the bins to make the last bin agree with the time now. New bins start at zero.
 void binsAdvance() {
   uint32_t now = millis() / (kHistoryBinS * 1000UL);
   uint32_t shift = now - binNo;
@@ -89,6 +98,7 @@ void binsAdvance() {
   binNo = now;
 }
 
+// Records one frame that the clock used.
 void noteGood() {
   binsAdvance();
   if (bins[kHistoryBins - 1].good < 255) bins[kHistoryBins - 1].good++;
@@ -97,57 +107,63 @@ void noteGood() {
   if (goodCount < 24) goodCount++;
 }
 
+// Records one e-Czas frame that failed.
 void noteBad() {
   binsAdvance();
   if (bins[kHistoryBins - 1].bad < 255) bins[kHistoryBins - 1].bad++;
 }
 
-// esp_timer time of a (fractional) 6 kHz sample index
+// Returns the esp_timer time of a 6 kHz sample index. The index can have a fraction.
+// The capture samples at 16 kHz: one 6 kHz sample is 8/3 raw samples.
 uint64_t idxToEspUs(double n) {
   uint64_t whole = (uint64_t)n;
   return capture::rawToEspUs(capture::outIndexToRaw(whole) + (n - (double)whole) * 8.0 / 3.0);
 }
 
-// A flash write can make the sampling timer lose ticks; a frame whose peak was
-// sampled before that cannot be timed.
+// A flash write can make the sampling timer lose ticks.
+// If the peak of a frame was sampled before the loss, the time of the frame is not reliable.
 bool timingOk(double n) { return !capture::timingBroken(capture::outIndexToRaw((uint64_t)n)); }
 
-// frame start = peak of bit 26 - 26 bits - demodulator delay - receiver delay
+// Frame start = peak of bit 26 - 26 bits - demodulator delay - receiver delay.
+// One bit is 20 ms. This constant is the 26 bits plus the demodulator delay.
 constexpr double kPeakFromStartUs = (26.0 * 20.0 + Demod::kPeakDelayMs) * 1000.0;
 
+// The demodulator calls this for each frame candidate (96 bits).
 void onFrame(const Demod::FrameEvent &ev, void *) {
-  // A 0x5555 preamble (e-Czas and RSM frames alike) proves this tone is the
-  // 225 kHz carrier: tell the demodulator to keep it.
+  // e-Czas frames and RSM frames (other traffic on the carrier) start with the 0x5555 preamble.
+  // The preamble shows that this tone is the 225 kHz carrier. Tell the demodulator to keep it.
   uint16_t pre = 0;
   for (int i = 0; i < 16; i++) pre = (uint16_t)((pre << 1) | ev.bits[i]);
   if (__builtin_popcount(pre ^ 0x5555) <= 1) demod.noteSignal();
 
-  // Coherent decisions first, with a second chance on the least reliable bits;
-  // then the spec's threshold decisions, which fail in a different way.
+  // Decode the coherent decisions first. On failure, try to flip the 4 least reliable bits.
+  // Then decode the threshold decisions of the spec. They fail in a different way.
   Frame f;
   FrameError err = decodeFrameSoft(ev.bits, ev.soft, 4, ECZAS_BUILD_EPOCH, f);
   if (err != FrameError::Ok) {
     Frame g;
     FrameError e2 = decodeFrame(ev.bitsAlt, ECZAS_BUILD_EPOCH, g);
     if (e2 == FrameError::Ok) { f = g; err = e2; }
-    else if (err == FrameError::BadSync) err = e2; // the more specific failure
+    else if (err == FrameError::BadSync) err = e2; // e2 is the more specific failure
   }
   if (err != FrameError::BadSync && err != FrameError::BadMarker) {
-    lastSignalMs = millis(); // 0x5560 + 101 seen: the e-Czas signal is there
+    lastSignalMs = millis(); // sync word 0x5560 and 101 found: the e-Czas signal is there
     seenSignal = true;
   }
   if (err != FrameError::Ok) {
-    // Only a frame with the e-Czas sync word is a failed e-Czas frame. The rest
-    // is RSM traffic (29 % of slots on air) and correlator triggers on noise.
+    // Only a frame with the e-Czas sync word counts as a failed e-Czas frame.
+    // The others are RSM frames (29 % of the slots) and correlator triggers on noise.
     if (err == FrameError::BadSync) framesOther++;
     else { framesBad++; noteBad(); }
     return;
   }
 
+  // Calculate the esp_timer time of the frame start.
   if (!timingOk((double)ev.nPeak)) return;
   uint64_t tPeakUs = idxToEspUs((double)ev.nPeak + ev.frac);
   int64_t tStartUs = (int64_t)tPeakUs - (int64_t)kPeakFromStartUs - (cal + prop);
 
+  // Update the statistics and give the frame to the discipline.
   framesOk++;
   lastPeak = ev.peak;
   marginDb = marginDb == 0.0f ? ev.snrDb : marginDb + 0.25f * (ev.snrDb - marginDb);
@@ -159,9 +175,10 @@ void onFrame(const Demod::FrameEvent &ev, void *) {
   }
 }
 
-// A predicted frame was looked for (see Demod::expectFrame).
+// The demodulator calls this after it searched for a predicted frame (see Demod::expectFrame).
+// A good match gives the arrival time of a frame that has too much noise to decode.
 void onAided(const Demod::AidedEvent &ev, void *) {
-  if (ev.tag == epochLast) return; // that frame was decoded: already measured
+  if (ev.tag == epochLast) return; // onFrame decoded that frame: the discipline has its time
   if (discipline::state() != discipline::State::Locked) return;
   if (!ev.good()) return;
   if (!timingOk(ev.nPeak)) return;
@@ -178,20 +195,22 @@ void onAided(const Demod::AidedEvent &ev, void *) {
   }
 }
 
-// Once the clock is set, hand the demodulator the next slot's frame: its time
-// and every bit are known (the status bits rarely change; when they do, aided
-// reception pauses until one frame is decoded the normal way).
+// When the clock is locked, this gives the demodulator the frame of the next slot.
+// The time and all the bits of that frame are known. The status bits change rarely.
+// After a change, no aided frame matches until onFrame decodes one frame.
 void schedule(uint64_t absIdx0) {
   if (!haveFrame || demod.expecting() || !demod.tuned()) return;
   if (discipline::state() != discipline::State::Locked) return;
+  // Find the UTC time of this sample block, then the epoch of the slot to predict.
   uint64_t tBlockUs = capture::rawToEspUs(capture::outIndexToRaw(absIdx0));
   int64_t off = discipline::offsetAtUs(tBlockUs);
   int64_t utcUs = (int64_t)tBlockUs + off;
   if (utcUs < 1000000LL) return;
-  uint32_t e = (uint32_t)(((utcUs - 1000000LL) / 3000000LL + 1) * 3LL); // slot starting later than 1 s ago
+  uint32_t e = (uint32_t)(((utcUs - 1000000LL) / 3000000LL + 1) * 3LL); // first slot after now - 1 s
   if (e == schedEpoch) return;
   schedEpoch = e;
 
+  // Make the 96 bits of the frame and calculate the sample index of its bit 26 peak.
   uint8_t full[12] = {0x55, 0x55, 0x60}, bits[96];
   encodeFrame(e, lastFrame.tz0, lastFrame.tz1, lastFrame.ls, lastFrame.lss, lastFrame.tzc,
               lastFrame.sk0, lastFrame.sk1, full + 3);
@@ -201,20 +220,29 @@ void schedule(uint64_t absIdx0) {
   demod.expectFrame(nPeak, bits, e);
 }
 
+// The capture calls this when it lost samples.
 void onCaptureReset(void *) {
   demod.reset();
 }
 
+// The capture task calls this with each block of 6 kHz samples.
+// absIdx0 is the absolute index of the first sample.
 void sink(const float *x, int n, uint64_t absIdx0, void *) {
   if (paused) { wasPaused = true; return; }
   if (wasPaused) { wasPaused = false; demod.reset(); }
   schedule(absIdx0);
+  if (blank) {
+    static const float silence[64] = {0};
+    for (int done = 0; done < n; done += 64) demod.process(silence, (size_t)(n - done < 64 ? n - done : 64), absIdx0 + done);
+    return;
+  }
   demod.process(x, (size_t)n, absIdx0);
 }
 
 } // namespace
 
 void begin() {
+  // Load the locator and the calibration from the stored settings.
   bool haveCal = false;
   int32_t oldTau = kDefaultTotalUs;
   char stored[7] = "";
@@ -223,11 +251,12 @@ void begin() {
     p.getString("loc", stored, sizeof(stored));
     haveCal = p.isKey("cal");
     cal = p.getInt("cal", 0);
-    oldTau = p.getInt("tau", kDefaultTotalUs); // before 0.3: one number for both parts
+    oldTau = p.getInt("tau", kDefaultTotalUs); // old key: the total delay as one number
     p.end();
   }
   if (locatorValid(stored)) strcpy(loc, stored);
   applyLocator();
+  // If there is no calibration, calculate it from the total delay and store it.
   if (!haveCal) { cal = oldTau - prop; prefs::putInt("cal", cal); }
   demod.setFrameCallback(onFrame, nullptr);
   demod.setAidedCallback(onAided, nullptr);
@@ -247,6 +276,7 @@ float locatorDistanceKm(const char *s) {
   return parseLocator(s, lat, lon) ? (float)kmFromTx(lat, lon) : -1.0f;
 }
 
+// Stores the locator in upper case and calculates the propagation delay again.
 bool setLocator(const char *s) {
   if (!locatorValid(s)) return false;
   for (int i = 0; i < 6; i++) loc[i] = (char)toupper(s[i]);
@@ -257,6 +287,7 @@ bool setLocator(const char *s) {
 }
 
 void setPaused(bool on) { paused = on; }
+void setBlank(bool on) { blank = on; }
 
 Stats stats() {
   Stats s;
@@ -284,9 +315,9 @@ Stats stats() {
 }
 
 int quality() {
-  // Frames used in the last 2 minutes (a perfect signal gives about 9), capped
-  // by how long ago the last one came, so that a signal that just went away
-  // does not keep showing as good while the window empties.
+  // Count the frames used in the last 2 minutes. A perfect signal gives about 9.
+  // The age of the newest frame limits the result.
+  // Without this limit, a lost signal shows as good until the 2 minutes end.
   uint32_t now = millis();
   int n = 0;
   uint32_t youngest = UINT32_MAX;
@@ -296,9 +327,10 @@ int quality() {
     if (age < youngest) youngest = age;
   }
   int q = n >= 7 ? 5 : n >= 4 ? 4 : n >= 2 ? 3 : n >= 1 ? 2 : 0;
-  if (q > 3 && youngest > 40000UL) q = 3;  // three slots missed in a row
+  if (q > 3 && youngest > 40000UL) q = 3;  // about three time frames did not arrive
   if (q > 2 && youngest > 75000UL) q = 2;
   if (q) return q;
+  // No frames: show "carrier only" if the demodulator has a clean tone.
   return demod.tuned() && demod.coherence() > 0.5f ? 1 : 0;
 }
 
@@ -308,7 +340,8 @@ const char *qualityName(int q) {
 }
 
 void history(uint8_t good[kHistoryBins], uint8_t bad[kHistoryBins]) {
-  // read-only copy: the capture task owns the bins; a torn read costs one pixel
+  // This copy does not change the bins: the capture task owns them.
+  // A read during a write can show one wrong pixel. That is acceptable.
   uint32_t now = millis() / (kHistoryBinS * 1000UL);
   uint32_t shift = now - binNo;
   for (int i = 0; i < kHistoryBins; i++) {

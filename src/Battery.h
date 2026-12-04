@@ -1,15 +1,16 @@
-// Battery monitor: the cell voltage through the board's divider on IO4, as the
-// ats-mini firmware reads it.
+// Battery monitor. It reads the cell voltage through the resistor divider on pin IO4,
+// as the ats-mini firmware does.
 #pragma once
 
 namespace battery {
 
-void tick();     // call from the main loop; takes one reading every 2 s
+void tick();     // Call this from the main loop. It takes one reading each 2 s.
 float volts();
-// Charge in quarters, 0 (below 25%) .. 3 (above 75%), with hysteresis.
+// Returns the charge in quarters: 0 (below 25%) .. 3 (above 75%).
+// Hysteresis prevents fast changes between two levels.
 int level();
-// Running from USB: the load-sharing circuit then puts about 4.65 V (VBUS less
-// a diode drop) on the monitor pin, so the cell's own level cannot be seen.
+// Returns true when USB supplies the power. The monitor pin then shows about 4.65 V
+// (VBUS minus a diode drop), so the cell voltage is not visible.
 bool external();
 
 } // namespace battery

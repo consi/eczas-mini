@@ -1,11 +1,12 @@
-// Host test for the e-Czas frame decoder and demodulator.
-// Vectors from the e-CzasPL receiver spec, sec. 7; synthetic demod
-// test per sec. 6 (20 frames, phase 0/-35.2 deg, 19 ms linear ramps, white noise,
-// SNR given as tone power vs noise power in 50 Hz).
+// Host test for the e-Czas frame decoder, the demodulator and the IPv6 text functions.
+// It runs on a PC, not on the ats-mini. The frame vectors come from the e-CzasPL receiver spec, sec. 7.
+// The demodulator test makes a synthetic signal as in sec. 6: 20 frames, phase 0/-35.2 deg,
+// linear ramps of 19 ms, white noise. SNR is the tone power divided by the noise power in 50 Hz.
 //
-// Build & run: make test
+// Build and run: make test
 #include "../src/Frame.h"
 #include "../src/Demod.h"
+#include "../src/Ip6Text.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include <time.h>
 #include <vector>
 
+// CHECK counts a failure and prints the file, the line and a message when `cond` is false.
 static int failures = 0;
 #define CHECK(cond, ...) do { \
   if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } \
@@ -20,10 +22,12 @@ static int failures = 0;
 
 // ---------------- helpers ----------------
 
+// Expand bytes to bits, one bit in each output byte. The most significant bit goes first.
 static void bytesToBits(const uint8_t *bytes, int nBytes, uint8_t *bits) {
   for (int i = 0; i < nBytes * 8; i++) bits[i] = (bytes[i / 8] >> (7 - (i % 8))) & 1;
 }
 
+// Convert a UTC date and time text to epoch seconds (seconds since 1970-01-01).
 static uint32_t utc(const char *iso) { // "2026-11-12 19:48:57"
   struct tm tm = {};
   sscanf(iso, "%d-%d-%d %d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec);
@@ -32,6 +36,7 @@ static uint32_t utc(const char *iso) { // "2026-11-12 19:48:57"
   return (uint32_t)timegm(&tm);
 }
 
+// Write the epoch as UTC text into buf. buf must have room for 32 characters.
 static void fmtUtc(uint32_t epoch, char *buf) {
   time_t t = epoch;
   struct tm tm;
@@ -39,7 +44,8 @@ static void fmtUtc(uint32_t epoch, char *buf) {
   strftime(buf, 32, "%Y-%m-%d %H:%M:%S", &tm);
 }
 
-// Decode a frame given as the 9 bytes after "55 55 60"
+// Decode a frame from its last 9 bytes. The function adds the fixed first bytes 55 55 60.
+// The decoder rejects a time before minEpoch.
 static eczas::FrameError decode9(const uint8_t b9[9], eczas::Frame &out, uint32_t minEpoch = 1700000000) {
   uint8_t full[12] = {0x55, 0x55, 0x60};
   memcpy(full + 3, b9, 9);
@@ -50,6 +56,8 @@ static eczas::FrameError decode9(const uint8_t b9[9], eczas::Frame &out, uint32_
 
 // ---------------- frame decoder tests (spec sec. 7) ----------------
 
+// Test the frame decoder and the frame encoder with the vectors of the spec.
+// rsCorr and corr: the number of symbols that the Reed-Solomon code corrected.
 static void testVectors() {
   printf("== frame decoder: antenna vectors (7.1)\n");
   struct { const char *hex; const char *when; } ant[] = {
@@ -118,7 +126,8 @@ static void testVectors() {
 
   printf("== frame decoder: RSM frame rejected\n");
   {
-    // RSM frame 55 55 1F 35 60 42 6F 00 D7 93 1C 07 (antenna): bits 8..23 = 0x551F
+    // RSM: a different frame type on the same carrier. This RSM frame is from the antenna.
+    // Its bits 8..23 are 0x551F, not the e-Czas sync word 0x5560.
     uint8_t full[12] = {0x55, 0x55, 0x1F, 0x35, 0x60, 0x42, 0x6F, 0x00, 0xD7, 0x93, 0x1C, 0x07};
     uint8_t bits[96];
     bytesToBits(full, 12, bits);
@@ -143,7 +152,8 @@ static void testVectors() {
 
 // ---------------- synthetic demodulator test (spec sec. 6) ----------------
 
-// Deterministic gaussian noise
+// Gaussian noise from a fixed seed, so each run gets the same samples.
+// A 64-bit linear congruential generator gives two uniform numbers for the Box-Muller formula.
 static uint64_t rngState = 0x243F6A8885A308D3ULL;
 static double gauss() {
   rngState = rngState * 6364136223846793005ULL + 1442695040888963407ULL;
@@ -153,37 +163,42 @@ static double gauss() {
   return sqrt(-2.0 * log(u1 + 1e-300)) * cos(2.0 * M_PI * u2);
 }
 
+// Results of one synthetic transmission. frames: decoded frames. wrongTime: frames with a wrong time.
+// Known-frame search: the demodulator looks for a frame that the test predicts bit for bit.
 struct DemodRun {
   int frames = 0;
   int wrongTime = 0;
-  int specFrames = 0;   // decoded from the spec's threshold decisions alone
-  float snrDb = 0;      // the demodulator's own reading near the end of the transmission
-  int aided = 0;        // slots where the known-frame search found its frame
-  int aidedFalse = 0;   // ... found one in the RSM slot (must stay 0)
-  std::vector<double> aidedErr; // its timing error, in 6 kHz samples
-  std::vector<int64_t> peakDelay; // nPeak - (bit0 boundary + 26*120), in samples; expect ~228
+  int specFrames = 0;   // frames that decode from the threshold decisions of the spec
+  float snrDb = 0;      // SNR that the demodulator measures near the end of the transmission
+  int aided = 0;        // slots where the known-frame search finds its frame
+  int aidedFalse = 0;   // times it finds a frame in the RSM slot (must stay 0)
+  std::vector<double> aidedErr; // timing error of each found frame, in 6 kHz samples
+  std::vector<int64_t> peakDelay; // nPeak - (bit-0 boundary + 26*120), in samples; expect about 228
 };
 
-// One synthetic transmission: `nFrames` e-Czas frames at 3 s slots starting at
-// sample `guard`, one RSM frame inserted in the middle, then silence.
-// SNR = tone power vs noise power in 50 Hz.
+// Make one synthetic transmission and run the demodulator on it.
+// The signal has `nFrames` e-Czas frames in 3 s slots. The first slot starts at sample `guard`.
+// One RSM frame is in the middle slot. Then the carrier continues for 1 s without modulation.
+// Options: tone drift in Hz/s, an interference line (jamHz, jamAmp), silence from a ringing alarm.
 static DemodRun runSynth(double snrDb, double toneHz, int nFrames, uint32_t epoch0,
-                         double driftHzPerS = 0.0, double jamHz = 0.0, double jamAmp = 0.0) {
+                         double driftHzPerS = 0.0, double jamHz = 0.0, double jamAmp = 0.0, bool alarm = false) {
+  // The sample rate is 6 kHz. One bit is 120 samples (20 ms).
   const int fs = 6000;
-  const int guard = 24000;              // 4 s: tone acquisition needs 1.37 s
+  const int guard = 24000;              // 4 s: the tone search needs 1.37 s
   const int slot = 18000;               // 3 s
-  const int slots = nFrames + 1;        // +1 RSM frame
+  const int slots = nFrames + 1;        // one more for the RSM frame
   const int total = guard + slots * slot + 6000;
   std::vector<float> sig(total);
 
-  // Phase target per sample: idle state 1 (0 deg), state 0 = -35.2 deg.
-  // Transition: linear 19 ms = 114-sample ramp STARTING at the bit boundary
-  // (this reproduces the spec's 558 ms bit0->peak constant with these filters).
+  // Phase in degrees at sample n. State 1 and idle are 0 deg. State 0 is -35.2 deg.
+  // Each change is a linear ramp of 19 ms (114 samples) that starts at the bit boundary.
+  // With these filters, this gives the 558 ms from bit 0 to the peak that the spec measures.
   auto phaseAt = [&](int n) -> double {
     if (n < guard || n >= guard + slots * slot) return 0.0;
     int rel = n - guard;
     int frame = rel / slot;
     int fr = rel % slot;
+    // Make the 96 bits of this slot: the RSM frame or the e-Czas frame for this time.
     uint8_t full[12] = {0x55, 0x55, 0x60};
     bool rsm = (frame == nFrames / 2);
     if (rsm) {
@@ -198,48 +213,57 @@ static DemodRun runSynth(double snrDb, double toneHz, int nFrames, uint32_t epoc
     uint8_t bits[96];
     bytesToBits(full, 12, bits);
     auto ph = [&](int bit) { return bit < 0 || bit > 95 ? 0.0 : (bits[bit] ? 0.0 : -35.2); };
-    if (fr >= 96 * 120) { // tail of the slot: ramp back to idle, then state 1
+    if (fr >= 96 * 120) { // tail of the slot: ramp back to idle, then stay at state 1
       int r = fr - 96 * 120;
       if (r < 114) return ph(95) + (0.0 - ph(95)) * r / 114.0;
       return 0.0;
     }
     int k = fr / 120;
     int r = fr % 120;
-    if (r < 114) { // ramp from previous state (idle before bit 0)
+    if (r < 114) { // ramp from the previous state (idle before bit 0)
       double prev = ph(k - 1), cur = ph(k);
       return prev + (cur - prev) * r / 114.0;
     }
     return ph(k);
   };
 
-  double sigma = sqrt(0.5 * 3000.0 / 50.0 / pow(10.0, snrDb / 10.0)); // amplitude 1 tone
-  double carrier = 0.0; // carrier phase, integrated so the tone can drift
+  double sigma = sqrt(0.5 * 3000.0 / 50.0 / pow(10.0, snrDb / 10.0)); // tone amplitude 1, noise in 0..3000 Hz
+  double carrier = 0.0; // carrier phase; the sum of the steps lets the tone drift
   for (int n = 0; n < total; n++) {
     carrier += 2.0 * M_PI * (toneHz + driftHzPerS * n / fs) / fs;
     double ph = carrier + phaseAt(n) * M_PI / 180.0;
     sig[n] = (float)(cos(ph) + jamAmp * cos(2.0 * M_PI * jamHz * n / fs) + sigma * gauss());
   }
 
+  // A ringing alarm uses the audio line for beeps in the last second of each slot.
+  // The demodulator gets silence from 2.0 s to 2.8 s.
+  if (alarm)
+    for (int k = 0; k < slots; k++)
+      for (int n = guard + k * slot + 12000; n < guard + k * slot + 16800; n++) sig[n] = 0.0f;
+
   DemodRun res;
   eczas::Demod demod;
+  // With an interference line: go to the next tone after 8 s without a preamble.
   if (jamAmp > 0) demod.setNoSignalTimeoutS(8.0f);
   struct Ctx { DemodRun *res; uint32_t epoch0; int guard, slot, rsmSlot; eczas::Demod *d; } ctx{&res, epoch0, guard, slot, nFrames / 2, &demod};
+  // Frame callback: decode each candidate and compare its time with the time of its slot.
   demod.setFrameCallback([](const eczas::Demod::FrameEvent &ev, void *vctx) {
     Ctx *c = (Ctx *)vctx;
+    // A preamble (0x5555) with at most 1 wrong bit shows that this tone is the carrier.
     uint16_t pre = 0;
     for (int i = 0; i < 16; i++) pre = (uint16_t)((pre << 1) | ev.bits[i]);
     if (__builtin_popcount(pre ^ 0x5555) <= 1) c->d->noteSignal();
-    // as the firmware: coherent decisions first, threshold decisions as the fallback
+    // As the firmware does: use the coherent decisions first, then the threshold decisions.
     eczas::Frame f, fs;
     bool specOk = eczas::decodeFrame(ev.bitsAlt, 1700000000, fs) == eczas::FrameError::Ok;
     if (specOk) c->res->specFrames++;
     eczas::FrameError e = eczas::decodeFrameSoft(ev.bits, ev.soft, 4, 1700000000, f);
     if (e != eczas::FrameError::Ok) {
-      if (!specOk) return; // RSM / noise candidates rejected here
+      if (!specOk) return; // RSM and noise candidates stop here
       f = fs;
     }
     c->res->frames++;
-    // which slot should this be? (e-Czas index skips the inserted RSM slot)
+    // Find the slot of this frame. The e-Czas index does not count the RSM slot.
     int64_t bit0 = (int64_t)llround((double)ev.nPeak - 26.0 * 120.0 - eczas::Demod::kPeakDelayMs * 6.0);
     int frame = (int)((bit0 - c->guard + c->slot / 2) / c->slot);
     int eczasIdx = frame - (frame > c->rsmSlot ? 1 : 0);
@@ -247,7 +271,7 @@ static DemodRun runSynth(double snrDb, double toneHz, int nFrames, uint32_t epoc
     if (f.epoch != wantEpoch) { c->res->wrongTime++; return; }
     c->res->peakDelay.push_back((int64_t)ev.nPeak - (c->guard + (int64_t)frame * c->slot) - 26 * 120);
   }, &ctx);
-  // known-frame search, as the firmware runs it once the clock is set
+  // Known-frame search, as the firmware runs it when the clock is set. Record each timing error.
   demod.setAidedCallback([](const eczas::Demod::AidedEvent &ev, void *vctx) {
     Ctx *c = (Ctx *)vctx;
     if (!ev.good()) return;
@@ -258,13 +282,14 @@ static DemodRun runSynth(double snrDb, double toneHz, int nFrames, uint32_t epoc
   }, &ctx);
   int nextSlot = 0;
 
-  // feed in irregular chunks, like the firmware does
+  // Feed the signal in chunks of different sizes (137 to 207 samples), as the firmware does.
   size_t pos = 0;
   while (pos < sig.size()) {
     size_t chunk = 137 + (pos % 71);
     if (chunk > sig.size() - pos) chunk = sig.size() - pos;
     if (nextSlot < slots && pos + 1800 >= (size_t)(guard + nextSlot * slot) && demod.tuned() && !demod.expecting()) {
-      // predict the slot's e-Czas frame, with the clock 3 ms off
+      // 0.3 s before each slot: predict its e-Czas frame, with the clock 3 ms off.
+      // The RSM slot gets a prediction too. The search must not find a frame there.
       int eczasIdx = nextSlot - (nextSlot > nFrames / 2 ? 1 : 0);
       uint8_t full[12] = {0x55, 0x55, 0x60}, bits[96];
       eczas::encodeFrame(epoch0 + 3u * eczasIdx, 0, 1, 0, 0, 0, 0, 0, full + 3);
@@ -276,19 +301,21 @@ static DemodRun runSynth(double snrDb, double toneHz, int nFrames, uint32_t epoc
     pos += chunk;
     if (pos <= (size_t)(guard + slots * slot)) res.snrDb = demod.snrDb();
   }
+  // The demodulator must be tuned, and its tone must be near the tone at the end of the signal.
   CHECK(demod.tuned(), "demod did not tune");
   double endHz = toneHz + driftHzPerS * total / fs;
-  CHECK(fabs(demod.toneHz() - endHz) < 2.0 + 4.5 * fabs(driftHzPerS) /* loop lag = rate / 0.25 */, "tone %.2f Hz, want %.1f", demod.toneHz(), endHz);
+  CHECK(fabs(demod.toneHz() - endHz) < 2.0 + 4.5 * fabs(driftHzPerS) /* loop lag = drift rate / loop gain 0.25 */, "tone %.2f Hz, want %.1f", demod.toneHz(), endHz);
   return res;
 }
 
+// Spec sec. 6: 20 frames at each SNR. Also check the measured SNR and the peak delay.
 static void testDemod() {
   const uint32_t epoch0 = utc("2026-11-12 19:48:57");
   struct { double snr; int want; int slack; } cases[] = {
     {30, 20, 0}, {25, 20, 1}, {22, 14, 1}, {20, 10, 2}, {18, 1, 1},
   };
-  // `want` is the spec's reference yield (threshold decisions); the coherent
-  // decisions must not do worse anywhere and clearly better at low SNR.
+  // `want`: the frames that the reference of the spec decodes (threshold decisions).
+  // The test must decode `want` - `slack` frames or more, and not fewer than the threshold decisions.
   printf("== demodulator: synthetic 20 frames, tone 1000 Hz (spec sec. 6)\n");
   for (auto &c : cases) {
     DemodRun r = runSynth(c.snr, 1000.0, 20, epoch0);
@@ -302,7 +329,7 @@ static void testDemod() {
     printf("  SNR %4.1f dB: %2d/20 frames (threshold decisions %2d, spec %2d), wrong %d, peak delay %.1f samples (%.1f ms), measured %.1f dB\n",
            c.snr, r.frames, r.specFrames, c.want, r.wrongTime, mean, mean / 6.0, r.snrDb);
     if (c.snr == 25 && !r.peakDelay.empty()) {
-      // spec: 558 ms from bit-0 boundary to the bit-26 sample = 3348 samples
+      // spec: 558 ms from the bit-0 boundary to the bit-26 sample = 3348 samples = 26*120 + 228
       CHECK(fabs(mean - 228.0) < 12.0, "peak delay %.1f samples, want ~228 (38 ms)", mean);
     }
   }
@@ -316,16 +343,18 @@ static void testDemod() {
   }
 }
 
+// Test that the demodulator follows a tone that drifts, and that it leaves an interference line.
+// Interference line: a constant tone that is not the carrier.
 static void testTracking() {
   const uint32_t epoch0 = utc("2026-11-12 19:48:57");
   printf("== demodulator: tone tracking\n");
-  { // 0.8 Hz/s: 54 Hz over the run, beyond the +/-25 Hz a fixed mixer survives
+  { // 0.8 Hz/s is 54 Hz in the run. A fixed mixer tolerates only +/-25 Hz.
     DemodRun r = runSynth(25, 1300.0, 20, epoch0, 0.8);
     CHECK(r.frames >= 19, "drifting tone: %d/20 frames", r.frames);
     CHECK(r.wrongTime == 0, "drifting tone: %d wrong times", r.wrongTime);
     printf("  drift 0.8 Hz/s from 1300 Hz: %2d/20 frames, wrong %d\n", r.frames, r.wrongTime);
   }
-  { // interference line 6 dB above the carrier: found on the second search
+  { // interference line 6 dB above the carrier: the second search finds the carrier
     DemodRun r = runSynth(25, 1000.0, 20, epoch0, 0.0, 1320.0, 2.0);
     CHECK(r.frames >= 14, "jammed: %d/20 frames", r.frames);
     CHECK(r.wrongTime == 0, "jammed: %d wrong times", r.wrongTime);
@@ -333,8 +362,8 @@ static void testTracking() {
   }
 }
 
-// Weak signal: what the coherent decisions add before the clock is set, and
-// what the known-frame search adds after.
+// Weak signal, 60 frames. Before the clock is set, the coherent decisions decode more frames.
+// After that, the known-frame search finds frames that are too noisy to decode.
 static void testWeak() {
   const uint32_t epoch0 = utc("2026-11-12 19:48:57");
   printf("== demodulator: weak signal, 60 frames\n");
@@ -343,6 +372,7 @@ static void testWeak() {
   };
   for (auto &c : cases) {
     DemodRun r = runSynth(c.snr, 1000.0, 60, epoch0);
+    // Mean and standard deviation (jitter) of the timing error. 6 samples are 1 ms.
     double m = 0, s = 0;
     for (double e : r.aidedErr) m += e;
     if (!r.aidedErr.empty()) m /= r.aidedErr.size();
@@ -359,11 +389,69 @@ static void testWeak() {
   }
 }
 
+// Run each SNR without and with the alarm silence.
+// The alarm must not cause a wrong frame, and it must not cost more than 3 frames.
+static void testAlarm() {
+  printf("== demodulator: alarm ringing between the frames, 60 frames\n");
+  const uint32_t epoch0 = utc("2026-11-12 19:48:57");
+  struct { double snr; } cases[] = {{25}, {18}, {12}};
+  for (auto &c : cases) {
+    DemodRun quiet = runSynth(c.snr, 1000.0, 60, epoch0);
+    DemodRun ring = runSynth(c.snr, 1000.0, 60, epoch0, 0.0, 0.0, 0.0, true);
+    CHECK(ring.wrongTime == 0 && ring.aidedFalse == 0, "SNR %.0f dB: wrong frames while ringing", c.snr);
+    CHECK(ring.frames >= quiet.frames - 3, "SNR %.0f dB: %d decoded while ringing, %d without", c.snr, ring.frames, quiet.frames);
+    CHECK(ring.aided >= quiet.aided - 3, "SNR %.0f dB: %d aided while ringing, %d without", c.snr, ring.aided, quiet.aided);
+    printf("  SNR %4.1f dB: decoded %2d/60 (without alarm %2d), known-frame search %2d/60 (%2d)\n",
+           c.snr, ring.frames, quiet.frames, ring.aided, quiet.aided);
+  }
+}
+
+// Test the IPv6 text functions of src/Ip6Text.h: parse, format, partial and shortForm.
+static void testIp6() {
+  printf("== IPv6 address text\n");
+  // Valid addresses and their short form (RFC 5952).
+  struct { const char *in, *shortForm; } good[] = {
+    {"2001:db8::1", "2001:db8::1"}, {"::", "::"}, {"::1", "::1"}, {"fe80::", "fe80::"},
+    {"1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8"}, {"2001:0db8:0000:0000:0000:0000:0000:0001", "2001:db8::1"},
+    {"1:0:0:2:0:0:0:3", "1:0:0:2::3"}, {"FD00::1:0:0:1", "fd00::1:0:0:1"}, {"1:2:3:4:5:6:7::", "1:2:3:4:5:6:7:0"},
+  };
+  for (auto &g : good) {
+    uint8_t a[16];
+    char f[40] = "";
+    bool ok = ip6::parse(g.in, a);
+    if (ok) ip6::format(a, f);
+    CHECK(ok && !strcmp(f, g.shortForm), "%s -> %s, want %s", g.in, ok ? f : "rejected", g.shortForm);
+    CHECK(ip6::partial(g.in), "%s is not accepted while typing", g.in);
+  }
+  // Text that is not a complete, valid address.
+  const char *bad[] = {"", "1", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", ":1", "1:", "1::2::3", "12345::", "g::", "::1:2:3:4:5:6:7:8", "1:::2"};
+  for (const char *b : bad) {
+    uint8_t a[16];
+    CHECK(!ip6::parse(b, a), "\"%s\" accepted as an address", b);
+  }
+  // Text that the keypad accepts while the user types an address, and text that it stops.
+  const char *typing[] = {"", ":", "2", "2a02:", "2a02:a31a:e13f:1c1d:", "1:2:3:4:5:6:7:", "1::", "1::2:"};
+  for (const char *t : typing) CHECK(ip6::partial(t), "\"%s\" stopped while typing", t);
+  const char *stopped[] = {"12345", "1:2:3:4:5:6:7:8:", "1::2::", ":::", "1:2:3:4:5:6:7:8::", "x"};
+  for (const char *t : stopped) CHECK(!ip6::partial(t), "\"%s\" let through", t);
+  // Narrow form: groups from the two ends with ".." between them, at most maxChars characters.
+  uint8_t a[16];
+  char sh[40];
+  ip6::parse("2a02:a31a:e13f:1c1d:f612:faff:fe5b:9cd8", a);
+  ip6::shortForm(a, sh, sizeof(sh), 22);
+  CHECK(!strcmp(sh, "2a02:a31a..fe5b:9cd8"), "short form %s", sh);
+  ip6::shortForm(a, sh, sizeof(sh), 16);
+  CHECK(strlen(sh) <= 16, "short form %s longer than 16", sh);
+  printf("  parse, format, typing checks done; short forms \"2a02:a31a..fe5b:9cd8\", \"%s\"\n", sh);
+}
+
 int main() {
   testVectors();
+  testIp6();
   testDemod();
   testTracking();
   testWeak();
+  testAlarm();
   if (failures) {
     printf("\n%d FAILURES\n", failures);
     return 1;

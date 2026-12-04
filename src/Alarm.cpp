@@ -54,6 +54,7 @@ float beepEnvelope(int n, int &pitch) { // n: sample number from the start of th
 // bit of the frame comes to the audio line. The demodulator needs the audio up to 1.95 s.
 // The samples come to the demodulator up to 30 ms late, thus the burst can start at 2.00 s.
 // The burst and the return of the pin use 0.82 s. The receiver then has 0.18 s to become stable.
+// The SI4732 output is muted during the burst.
 constexpr int64_t kSlotUs = 3000000, kBurstAtUs = 2000000;
 
 // Return the time in microseconds until the next burst can start.
@@ -161,11 +162,15 @@ void soundTask(void *) {
       if (wait > 15000) { vTaskDelay(pdMS_TO_TICKS(wait > 60000 ? 50 : 5)); continue; }
       uint64_t t0 = (uint64_t)esp_timer_get_time();
       // Blank: the demodulator gets silence while this task drives the pin.
+      // Mute the SI4732 output for the burst. If not, the receiver audio mixes with the
+      // beeps on the shared line and the sound is rough.
       eczas::setBlank(true);
+      radio::setMute(true);
       i2s_chan_handle_t tx = pdmOpen();
       if (tx) play(tx, true, total);
       pdmClose(tx);
-      vTaskDelay(pdMS_TO_TICKS(30)); // the receiver has the line again: wait until it is stable
+      radio::setMute(false);
+      vTaskDelay(pdMS_TO_TICKS(50)); // the receiver has the line again: wait until it is stable
       eczas::setBlank(false);
       // Wait 1.5 s, to prevent two bursts in one slot.
       // If the slot times are not known, wait one full slot (3 s) from the burst start.

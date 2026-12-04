@@ -108,6 +108,7 @@ public:
 Si4732 rx;
 uint8_t vol = ECZAS_VOLUME;
 uint8_t addr = 0;  // I2C address of the chip, 0 = not found
+SemaphoreHandle_t lock = nullptr; // only the task that holds it sends commands to the SI4732
 
 // Returns true when a device answers (ACK) at I2C address `a`.
 bool ack(uint8_t a) {
@@ -180,17 +181,31 @@ bool begin() {
   rx.setGpio(1, 0, 0);
   rx.setSSBBfo(0);
   rx.setVolume(vol);
+  lock = xSemaphoreCreateMutex();
   return true;
 }
 
+// The UI task and the alarm sound task send commands. A command is several I2C transfers,
+// thus only one task can send at a time.
 void setVolume(uint8_t v) {
   vol = v > 63 ? 63 : v;
+  if (lock) xSemaphoreTake(lock, portMAX_DELAY);
   rx.setVolume(vol);
+  if (lock) xSemaphoreGive(lock);
 }
 
 uint8_t volume() { return vol; }
-void setMute(bool on) { rx.setAudioMute(on); }
-uint16_t patchId() { return rx.patchId(); }
+void setMute(bool on) {
+  if (lock) xSemaphoreTake(lock, portMAX_DELAY);
+  rx.setAudioMute(on);
+  if (lock) xSemaphoreGive(lock);
+}
+uint16_t patchId() {
+  if (lock) xSemaphoreTake(lock, portMAX_DELAY);
+  uint16_t id = rx.patchId();
+  if (lock) xSemaphoreGive(lock);
+  return id;
+}
 uint8_t i2cAddress() { return addr; }
 
 } // namespace radio

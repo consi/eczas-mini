@@ -1,12 +1,13 @@
-// Bluetooth LE (BLE) Current Time Service (0x1805). The ats-mini has two roles:
+// Bluetooth LE (BLE) time. The ats-mini has two roles:
 //
-//   time server   The ats-mini offers the service. Phones and watches connect and read the time.
-//                 The ats-mini also sends a notification to them when the clock gets its time.
-//   clock setter  The ats-mini scans for nearby devices that offer the service themselves.
-//                 These are clocks. It connects to each clock and writes the time.
+//   time server   The ats-mini offers the Current Time Service (0x1805). Phones and watches
+//                 connect and read the time. The ats-mini also sends a notification to them
+//                 when the clock gets its time.
+//   clock setter  The ats-mini scans for nearby clocks of the families in BleProtos.h.
+//                 It connects to each clock and writes the time.
 //                 It does this again each `intervalMin` minutes. One such pass is a "round".
 //
-// The time is the local time of the selected time zone, as the service defines it.
+// The time is the local time of the selected time zone.
 // The time is valid only while the clock is locked to the e-Czas signal.
 #pragma once
 

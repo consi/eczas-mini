@@ -1,4 +1,5 @@
-// Host test for the e-Czas frame decoder, the demodulator and the IPv6 text functions.
+// Host test for the e-Czas frame decoder, the demodulator, the IPv6 text functions
+// and the Bluetooth clock protocols.
 // It runs on a PC, not on the ats-mini. The frame vectors come from the e-CzasPL receiver spec, sec. 7.
 // The demodulator test makes a synthetic signal as in sec. 6: 20 frames, phase 0/-35.2 deg,
 // linear ramps of 19 ms, white noise. SNR is the tone power divided by the noise power in 50 Hz.
@@ -7,6 +8,9 @@
 #include "../src/Frame.h"
 #include "../src/Demod.h"
 #include "../src/Ip6Text.h"
+#include "../src/BleProtos.h"
+#include <algorithm>
+#include <initializer_list>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -407,6 +411,79 @@ static void testAlarm() {
 }
 
 // Test the IPv6 text functions of src/Ip6Text.h: parse, format, partial and shortForm.
+// Check the Bluetooth clock protocols: the family of a device and the bytes for each family.
+// The moment is 2026-12-04 10:52:27 local time, UTC+1, a Friday.
+static void testBleProtos() {
+  using namespace bleproto;
+  auto kind = [](const char *name, bool cts, bool env) { return recognize(Adv{name, cts, env}); };
+  CHECK(kind("InfiniTime", false, false) == Kind::Cts, "ble: InfiniTime");
+  CHECK(kind("", true, false) == Kind::Cts, "ble: 0x1805");
+  CHECK(kind("ATC_1234", false, true) == Kind::Pvvx, "ble: PVVX");
+  CHECK(kind("Qingping BT Clock Lite", false, false) == Kind::Qingping, "ble: Qingping");
+  CHECK(kind("TP358 (52C6)", false, false) == Kind::ThermoPro, "ble: TP358");
+  CHECK(kind("TP393", false, false) == Kind::ThermoPro, "ble: TP393");
+  CHECK(kind("LYWSD02", false, false) == Kind::Lywsd02, "ble: LYWSD02");
+  CHECK(kind("LYWSD02MMC", false, false) == Kind::None, "ble: other name");
+  CHECK(kind("phone", false, false) == Kind::None, "ble: not a clock");
+  CHECK(kind("CASIO GW-B5600", false, false) == Kind::Casio, "ble: Casio");
+  CHECK(kind("CASIO GW-BX5600", false, false) == Kind::None, "ble: Casio with another protocol");
+  // Casio sessions: GW-B5600 has 3 + 6 + 6 registers, GA-B2100 1 + 2 + 2, GBD-200 1 + 2.
+  auto steps = [](const char *model) {
+    CasioModel cm = casioModel(model);
+    uint8_t r[2];
+    int n = 0;
+    while (casioStep(cm, n, r)) n++;
+    return n;
+  };
+  CHECK(steps("GW-B5600") == 15, "ble: Casio GW steps");
+  CHECK(steps("GA-B2100") == 5, "ble: Casio GA steps");
+  CHECK(steps("GBD-200") == 3, "ble: Casio GBD steps");
+  {
+    CasioModel cm = casioModel("GW-B5600");
+    uint8_t r[2];
+    casioStep(cm, 2, r);
+    CHECK(r[0] == 0x1D && r[1] == 4, "ble: Casio third DST register");
+    casioStep(cm, 14, r);
+    CHECK(r[0] == 0x1F && r[1] == 5, "ble: Casio last city name");
+    uint8_t reg[14] = {0x1D, 0, 1, 2, 0};
+    Moment summer = {0, 7200, 3600, 2026, 7, 1, 12, 0, 0, 3, 0};
+    casioAdjust(reg, 14, summer);
+    CHECK(reg[3] == 3, "ble: Casio DST bit");
+  }
+
+  Moment m = {1796377947, 3600, 0, 2026, 12, 4, 10, 52, 27, 5, 128};
+  uint8_t b[kMaxPayload];
+  auto same = [&](Kind k, std::initializer_list<uint8_t> want) {
+    int n = payload(k, m, b);
+    return n == (int)want.size() && std::equal(want.begin(), want.end(), b);
+  };
+  CHECK(same(Kind::Cts, {0xEA, 0x07, 12, 4, 10, 52, 27, 5, 128, 0}), "ble: CTS bytes");
+  CHECK(same(Kind::Pvvx, {0x23, 0x6B, 0x9B, 0x12, 0x6B}), "ble: PVVX bytes");
+  CHECK(same(Kind::Qingping, {0x05, 0x09, 0x6B, 0x9B, 0x12, 0x6B}), "ble: Qingping bytes");
+  CHECK(same(Kind::ThermoPro, {0xA5, 26, 12, 4, 10, 52, 27, 5, 1, 0x5A}), "ble: ThermoPro bytes");
+  CHECK(same(Kind::Casio, {0x09, 0xEA, 0x07, 12, 4, 10, 52, 27, 5, 128, 1}), "ble: Casio bytes");
+  CHECK(same(Kind::Lywsd02, {0x5B, 0x8D, 0x12, 0x6B, 1}), "ble: LYWSD02 bytes");
+  CHECK(payload(Kind::None, m, b) == 0, "ble: no bytes for an unknown device");
+  // A zone of -3 h 30 min: the hour count rounds down to -4.
+  m.offsetS = -12600;
+  payload(Kind::Lywsd02, m, b);
+  CHECK((int8_t)b[4] == -4, "ble: LYWSD02 half-hour zone");
+  uint8_t info[2];
+  m.offsetS = 7200; m.dstS = 3600;
+  localInfo(m, info);
+  CHECK(info[0] == 4 && info[1] == 4, "ble: local time information");
+  uint8_t dst[8];
+  Moment ch = {0, 3600, 0, 2027, 3, 28, 2, 0, 0, 7, 0};
+  timeWithDst(true, ch, 3600, dst);
+  const uint8_t wantDst[8] = {0xEB, 0x07, 3, 28, 2, 0, 0, 4};
+  CHECK(!memcmp(dst, wantDst, 8), "ble: time with DST");
+  timeWithDst(false, ch, 0, dst);
+  CHECK(dst[0] == 0 && dst[7] == 255, "ble: time with DST, not known");
+  uint8_t st[2];
+  updateState(false, st);
+  CHECK(st[0] == 0 && st[1] == 2, "ble: update state");
+}
+
 static void testIp6() {
   printf("== IPv6 address text\n");
   // Valid addresses and their short form (RFC 5952).
@@ -448,6 +525,7 @@ static void testIp6() {
 int main() {
   testVectors();
   testIp6();
+  testBleProtos();
   testDemod();
   testTracking();
   testWeak();

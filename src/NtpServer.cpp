@@ -27,10 +27,9 @@ constexpr int32_t kMaxErrorUs = 1000000;
 // Writes the time of `agoS` seconds ago as a 64-bit NTP timestamp: 32 bits of seconds, 32 bits of fraction.
 // In the Locked state the time is esp_timer plus the discipline offset, the same as for the PPS output
 // (PPS: one pulse each second). In other states the time is the system clock.
-void putNow(uint8_t *dst, uint32_t agoS = 0) {
+void putAt(uint8_t *dst, uint64_t now, uint32_t agoS = 0) {
   uint64_t us;
   if (discipline::state() == discipline::State::Locked) {
-    uint64_t now = (uint64_t)esp_timer_get_time();
     us = (uint64_t)((int64_t)now + discipline::offsetAtUs(now));
   } else {
     struct timeval tv;
@@ -79,11 +78,14 @@ void closeSockets() {
   if (sock6 >= 0) { close(sock6); sock6 = -1; }
 }
 
+// Writes the time of this moment.
+void putNow(uint8_t *dst, uint32_t agoS = 0) { putAt(dst, (uint64_t)esp_timer_get_time(), agoS); }
+
 // Fills a 48-byte NTP server packet. Mode 4 is an answer to `request`. Mode 5 is a broadcast packet
-// and has no request.
-void fill(uint8_t pkt[48], int mode, const uint8_t *request) {
+// and has no request. `rxUs` is the esp_timer value when the request came.
+void fill(uint8_t pkt[48], int mode, const uint8_t *request, uint64_t rxUs = 0) {
   memset(pkt, 0, 48);
-  if (request) putNow(&pkt[32]); // receive timestamp: take it before all other work
+  if (request) putAt(&pkt[32], rxUs); // receive timestamp: the moment when the task woke for the packet
   int32_t est = discipline::estErrorUs();
   bool ok = est >= 0 && est < kMaxErrorUs;
   pkt[0] = (uint8_t)((ok ? 0x20 : 0xE0) | mode); // LI=0 (good) or 3 (not synchronised), VN=4
@@ -102,7 +104,7 @@ void fill(uint8_t pkt[48], int mode, const uint8_t *request) {
 }
 
 // Reads one packet from `sock`. Sends an answer if the packet is a client request and unicast is on.
-void answer(int sock) {
+void answer(int sock, uint64_t rxUs) {
   uint8_t buf[128];
   struct sockaddr_storage from;
   socklen_t fromLen = sizeof(from);
@@ -113,7 +115,7 @@ void answer(int sock) {
   requests++;
   if (!cfg.unicast) return;
   uint8_t reply[48];
-  fill(reply, 4, buf);
+  fill(reply, 4, buf, rxUs);
   sendto(sock, reply, 48, 0, (struct sockaddr *)&from, fromLen);
   served++;
 }
@@ -179,9 +181,11 @@ void task(void *) {
     if (sock6 >= 0) FD_SET(sock6, &rd);
     struct timeval tv = {1, 0}; // the timeout lets the loop check the WiFi state and the interval
     int n = select((sock4 > sock6 ? sock4 : sock6) + 1, &rd, nullptr, nullptr, &tv);
+    // Read the timer before all other work. This value is the receive timestamp.
+    uint64_t rxUs = (uint64_t)esp_timer_get_time();
     if (n > 0) {
-      if (sock4 >= 0 && FD_ISSET(sock4, &rd)) answer(sock4);
-      if (sock6 >= 0 && FD_ISSET(sock6, &rd)) answer(sock6);
+      if (sock4 >= 0 && FD_ISSET(sock4, &rd)) answer(sock4, rxUs);
+      if (sock6 >= 0 && FD_ISSET(sock6, &rd)) answer(sock6, rxUs);
     }
     // Send the broadcast and multicast packets each `intervalS` seconds.
     if ((cfg.broadcast || cfg.multicast) && millis() - lastAnnounce >= cfg.intervalS * 1000UL) {

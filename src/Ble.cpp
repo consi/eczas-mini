@@ -1,6 +1,8 @@
-// Bluetooth LE (BLE) Current Time Service: the time server and the clock setter of Ble.h.
+// Bluetooth LE (BLE): the time server and the clock setter of Ble.h.
+// BleProtos.h has the rules and the bytes for each clock family.
 // One task owns the Bluetooth stack. The other functions only set flags or copy the status.
 #include "Ble.h"
+#include "BleProtos.h"
 #include "Discipline.h"
 #include "Prefs.h"
 
@@ -14,6 +16,11 @@ namespace {
 
 // Bluetooth UUIDs: the Current Time Service and its two characteristics (data values).
 const uint16_t kService = 0x1805, kCurrentTime = 0x2A2B, kLocalTimeInfo = 0x2A0F;
+// Reference Time Update Service: a client asks the server to get the time from its source.
+const uint16_t kRefUpdate = 0x1806, kUpdateControl = 0x2A16, kUpdateState = 0x2A17;
+// Next DST Change Service: the date of the next change of daylight saving time (DST).
+const uint16_t kNextDst = 0x1807, kTimeWithDst = 0x2A11;
+const uint16_t kEnvSensing = 0x181A; // Environmental Sensing: thermometers send their data under this UUID
 
 // Flags that other tasks set and the Bluetooth task reads.
 Config cfg = {true, false, 60};
@@ -31,7 +38,7 @@ volatile uint8_t clients = 0; // devices connected to the time server
 uint32_t roundEndMs = 0;
 bool roundDone = false;
 
-BLECharacteristic *timeChar = nullptr, *infoChar = nullptr;
+BLECharacteristic *timeChar = nullptr, *infoChar = nullptr, *stateChar = nullptr, *dstChar = nullptr;
 
 // Returns the number of days from 1970-01-01 to the given calendar date.
 int64_t daysFromCivil(int y, int m, int d) {
@@ -43,33 +50,79 @@ int64_t daysFromCivil(int y, int m, int d) {
   return era * 146097 + doe - 719468;
 }
 
+// Fills `m` for the UTC second `t`: the local date and time and the offset of the time zone.
+void momentAt(time_t t, bleproto::Moment &m) {
+  struct tm tm;
+  localtime_r(&t, &tm);
+  m.utc = (int64_t)t;
+  m.year = tm.tm_year + 1900;
+  m.month = tm.tm_mon + 1;
+  m.day = tm.tm_mday;
+  m.hour = tm.tm_hour;
+  m.minute = tm.tm_min;
+  m.second = tm.tm_sec;
+  m.weekday = tm.tm_wday ? tm.tm_wday : 7;
+  m.frac256 = 0;
+  // The offset of the time zone: the local time as seconds, minus UTC.
+  int64_t local = daysFromCivil(m.year, m.month, m.day) * 86400LL + m.hour * 3600 + m.minute * 60 + m.second;
+  m.offsetS = (int32_t)(local - m.utc);
+  m.dstS = tm.tm_isdst > 0 ? 3600 : 0;
+}
+
+// Returns the UTC time now in microseconds since 1970, or -1 while the clock is not locked.
+int64_t utcNowUs() {
+  if (discipline::state() != discipline::State::Locked) return -1;
+  uint64_t t0 = (uint64_t)esp_timer_get_time();
+  return (int64_t)t0 + discipline::offsetAtUs(t0);
+}
+
+// Reads the clock: this moment as UTC and as local time.
+// Returns false while the clock is not locked.
+bool momentNow(bleproto::Moment &m) {
+  int64_t us = utcNowUs();
+  if (us < 0) return false;
+  momentAt((time_t)(us / 1000000LL), m);
+  m.frac256 = (int)((us % 1000000LL) * 256 / 1000000LL);
+  return true;
+}
+
+// Finds the next change of daylight saving time in the 366 days after `m`.
+// Sets `change` to the local date and time of the change, as the old local time shows it
+// (example: 02:00:00 for a change at 01:00 UTC in a UTC+1 zone).
+// Sets `dstAfterS` to the DST offset after the change. Returns false if the zone has no change.
+bool nextDstChange(const bleproto::Moment &m, bleproto::Moment &change, int32_t &dstAfterS) {
+  bleproto::Moment x;
+  // Step in days until the DST offset is different. Then halve the interval down to 1 s.
+  int64_t lo = m.utc, hi = 0;
+  for (int d = 1; d <= 366 && !hi; d++) {
+    momentAt((time_t)(m.utc + d * 86400LL), x);
+    if (x.dstS != m.dstS) hi = x.utc; else lo = x.utc;
+  }
+  if (!hi) return false;
+  while (hi - lo > 1) {
+    int64_t mid = lo + (hi - lo) / 2;
+    momentAt((time_t)mid, x);
+    if (x.dstS != m.dstS) hi = mid; else lo = mid;
+  }
+  momentAt((time_t)hi, x);
+  dstAfterS = x.dstS;
+  // The moment of the change, written with the offset that is valid before the change.
+  momentAt((time_t)lo, change);
+  time_t local = (time_t)(hi + change.offsetS);
+  struct tm g;
+  gmtime_r(&local, &g); // gmtime_r only splits the seconds into date and time here
+  change.year = g.tm_year + 1900; change.month = g.tm_mon + 1; change.day = g.tm_mday;
+  change.hour = g.tm_hour; change.minute = g.tm_min; change.second = g.tm_sec;
+  return true;
+}
+
 // Makes the Current Time value (10 bytes) and the Local Time Information value (2 bytes)
 // for this moment. Returns false, and writes nothing, while the clock is not locked.
 bool timeBytes(uint8_t now[10], uint8_t info[2]) {
-  if (discipline::state() != discipline::State::Locked) return false;
-  // The time now, in microseconds since 1970 (UTC), then as local date and time.
-  uint64_t t0 = (uint64_t)esp_timer_get_time();
-  int64_t us = (int64_t)t0 + discipline::offsetAtUs(t0);
-  time_t t = (time_t)(us / 1000000LL);
-  struct tm tm;
-  localtime_r(&t, &tm);
-  int year = tm.tm_year + 1900;
-  now[0] = (uint8_t)year; // the year uses 2 bytes, low byte first
-  now[1] = (uint8_t)(year >> 8);
-  now[2] = (uint8_t)(tm.tm_mon + 1);
-  now[3] = (uint8_t)tm.tm_mday;
-  now[4] = (uint8_t)tm.tm_hour;
-  now[5] = (uint8_t)tm.tm_min;
-  now[6] = (uint8_t)tm.tm_sec;
-  now[7] = (uint8_t)(tm.tm_wday ? tm.tm_wday : 7); // 1 = Monday .. 7 = Sunday
-  now[8] = (uint8_t)((us % 1000000LL) * 256 / 1000000LL); // part of the second, in units of 1/256 s
-  now[9] = 0; // adjust reason: none
-  // The offset of the time zone from UTC, in seconds. `dstS` is the daylight saving part.
-  int64_t local = daysFromCivil(year, tm.tm_mon + 1, tm.tm_mday) * 86400LL + tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec;
-  int offS = (int)(local - (int64_t)t);
-  int dstS = tm.tm_isdst > 0 ? 3600 : 0;
-  info[0] = (uint8_t)(int8_t)((offS - dstS) / 900); // standard time offset, in units of 15 minutes
-  info[1] = (uint8_t)(dstS / 900);                  // 0 = standard time, 4 = +1 h
+  bleproto::Moment m;
+  if (!momentNow(m)) return false;
+  bleproto::payload(bleproto::Kind::Cts, m, now);
+  bleproto::localInfo(m, info);
   return true;
 }
 
@@ -77,9 +130,23 @@ bool timeBytes(uint8_t now[10], uint8_t info[2]) {
 // The values are all zero while the clock is not locked.
 void refreshServer() {
   uint8_t now[10] = {0}, info[2] = {0};
-  timeBytes(now, info);
+  bool locked = timeBytes(now, info);
   if (timeChar) timeChar->setValue(now, sizeof(now));
   if (infoChar) infoChar->setValue(info, sizeof(info));
+  uint8_t state[2];
+  bleproto::updateState(locked, state);
+  if (stateChar) stateChar->setValue(state, sizeof(state));
+}
+
+// Puts the next change of daylight saving time into the Next DST Change value.
+// The search uses many time conversions, thus the task calls this only one time each minute.
+void refreshDst() {
+  uint8_t v[8];
+  bleproto::Moment m, change = {};
+  int32_t after = 0;
+  bool known = momentNow(m) && nextDstChange(m, change, after);
+  bleproto::timeWithDst(known, change, after, v);
+  if (dstChar) dstChar->setValue(v, sizeof(v));
 }
 
 // Updates the values at each read. Thus a client gets the time of the read moment.
@@ -97,8 +164,11 @@ class Clients : public BLEServerCallbacks {
 ReadNow readNow;
 Clients clientsCb;
 
-// Creates the time server: the service, its two values, and the advertising.
-// Current Time permits read and notification. Local Time Information permits read only.
+// Creates the time server: three services and the advertising.
+//   Current Time (0x1805): Current Time permits read and notification, Local Time Information read.
+//   Reference Time Update (0x1806): a client can ask for a time update and read the state.
+//     The ats-mini accepts the request and does nothing: it listens to the time signal continuously.
+//   Next DST Change (0x1807): the next change of daylight saving time, read only.
 void serverUp() {
   BLEServer *server = BLEDevice::createServer();
   server->setCallbacks(&clientsCb);
@@ -107,47 +177,133 @@ void serverUp() {
   infoChar = svc->createCharacteristic(BLEUUID(kLocalTimeInfo), BLECharacteristic::PROPERTY_READ);
   timeChar->setCallbacks(&readNow);
   infoChar->setCallbacks(&readNow);
+  BLEService *upd = server->createService(BLEUUID(kRefUpdate));
+  upd->createCharacteristic(BLEUUID(kUpdateControl), BLECharacteristic::PROPERTY_WRITE_NR);
+  stateChar = upd->createCharacteristic(BLEUUID(kUpdateState), BLECharacteristic::PROPERTY_READ);
+  stateChar->setCallbacks(&readNow);
+  BLEService *dst = server->createService(BLEUUID(kNextDst));
+  dstChar = dst->createCharacteristic(BLEUUID(kTimeWithDst), BLECharacteristic::PROPERTY_READ);
   refreshServer();
+  refreshDst();
   svc->start();
+  upd->start();
+  dst->start();
   BLEAdvertising *adv = BLEDevice::getAdvertising();
   adv->addServiceUUID(BLEUUID(kService));
+  adv->addServiceUUID(BLEUUID(kRefUpdate));
+  adv->addServiceUUID(BLEUUID(kNextDst));
   adv->setScanResponse(true);
   BLEDevice::startAdvertising();
 }
 
-// Connects to one clock and writes the time. The connect timeout is 5000 ms.
+// One clock that the scan found, and its family.
+struct Found {
+  BLEAdvertisedDevice dev;
+  bleproto::Kind kind;
+  char name[24];
+};
+
+// The last notification from a Casio watch. The Bluetooth stack calls casioNotify().
+uint8_t casioBuf[24];
+volatile int casioLen = 0;
+void casioNotify(BLERemoteCharacteristic *, uint8_t *data, size_t len, bool) {
+  if (casioLen || len > sizeof(casioBuf)) return; // the task did not read the last one yet
+  memcpy(casioBuf, data, len);
+  casioLen = (int)len;
+}
+
+// Does the Casio session before the time write: reads each settings register and writes it back.
+// `data` is the data characteristic: the watch sends notifications there and accepts writes there.
+// Returns false if the watch does not answer in 2 s or reports an error (first byte FF).
+bool casioPrepare(BLERemoteService *svc, BLERemoteCharacteristic *data, const char *model) {
+  BLERemoteCharacteristic *ask = svc->getCharacteristic(BLEUUID(String(bleproto::kCasioRequest)));
+  if (!ask || !data->canNotify()) return false;
+  casioLen = 0;
+  data->registerForNotify(casioNotify);
+  bleproto::CasioModel cm = bleproto::casioModel(model);
+  bleproto::Moment m;
+  uint8_t req[2];
+  for (int i = 0; bleproto::casioStep(cm, i, req); i++) {
+    casioLen = 0;
+    if (!ask->writeValue(req, 2, false)) return false;
+    // Wait for the register that has the two request bytes at its start.
+    uint32_t t0 = millis();
+    for (;;) {
+      if (casioLen >= 2 && casioBuf[0] == req[0] && casioBuf[1] == req[1]) break;
+      if (casioLen && casioBuf[0] == 0xFF) return false;
+      if (casioLen) casioLen = 0; // a different notification: ignore it
+      if (millis() - t0 > 2000 || !want || restart) return false;
+      vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!momentNow(m)) return false;
+    bleproto::casioAdjust(casioBuf, casioLen, m);
+    if (!data->writeValue(casioBuf, (size_t)casioLen, true)) return false;
+  }
+  return true;
+}
+
+// Connects to one clock and writes the time in the format of its family.
+// The connect timeout is 5000 ms.
 // The function makes the bytes immediately before the write. Thus the connect time adds no delay.
-// Returns true if the clock accepted the Current Time value.
-bool setOne(BLEClient *client, BLEAdvertisedDevice &dev) {
-  if (!client->connect(dev.getAddress(), dev.getAddressType(), 5000)) return false;
+// The transfer to the clock then takes one connection interval (some tens of milliseconds).
+// Returns true if the write succeeded. Some families do not confirm the write.
+bool setOne(BLEClient *client, Found &f) {
+  if (!client->connect(f.dev.getAddress(), f.dev.getAddressType(), 5000)) return false;
   bool ok = false;
-  BLERemoteService *svc = client->getService(BLEUUID(kService));
-  BLERemoteCharacteristic *ch = svc ? svc->getCharacteristic(BLEUUID(kCurrentTime)) : nullptr;
-  uint8_t now[10], info[2];
-  if (ch && ch->canWrite() && timeBytes(now, info)) {
-    ok = ch->writeValue(now, sizeof(now), true);
-    // Local Time Information is optional. Write it only if the clock permits the write.
-    BLERemoteCharacteristic *li = svc->getCharacteristic(BLEUUID(kLocalTimeInfo));
-    if (ok && li && li->canWrite()) li->writeValue(info, sizeof(info), true);
+  bleproto::Target tg = bleproto::target(f.kind);
+  BLERemoteService *svc = client->getService(BLEUUID(String(tg.service)));
+  BLERemoteCharacteristic *ch = svc ? svc->getCharacteristic(BLEUUID(String(tg.characteristic))) : nullptr;
+  // A Casio watch needs its settings session first. The name after "CASIO " is the model.
+  if (ch && f.kind == bleproto::Kind::Casio && !casioPrepare(svc, ch, f.name + 6)) ch = nullptr;
+  bleproto::Moment m;
+  // Wait for the start of the next second, 1 s maximum. Most clocks accept only full seconds:
+  // a write in the middle of a second sets the clock up to 1 s late.
+  int64_t us = ch ? utcNowUs() : -1;
+  if (us >= 0) vTaskDelay(pdMS_TO_TICKS((uint32_t)((1000000 - us % 1000000) / 1000) + 1));
+  if (ch && momentNow(m)) {
+    uint8_t bytes[bleproto::kMaxPayload];
+    int len = bleproto::payload(f.kind, m, bytes);
+    ok = ch->writeValue(bytes, (size_t)len, tg.withResponse);
+    // Current Time Service: Local Time Information is optional. Write it only if the clock permits.
+    if (ok && f.kind == bleproto::Kind::Cts) {
+      BLERemoteCharacteristic *li = svc->getCharacteristic(BLEUUID(kLocalTimeInfo));
+      uint8_t info[2];
+      bleproto::localInfo(m, info);
+      if (li && li->canWrite()) li->writeValue(info, sizeof(info), true);
+    }
   }
   client->disconnect();
   return ok;
 }
 
+// Returns the family of a device from its advertising data.
+bleproto::Kind kindOf(BLEAdvertisedDevice &d) {
+  String name = d.haveName() ? d.getName() : String("");
+  bleproto::Adv a = {name.c_str(), d.isAdvertisingService(BLEUUID(kService)), false};
+  for (int i = 0; i < d.getServiceDataUUIDCount(); i++)
+    if (d.getServiceDataUUID(i).equals(BLEUUID(kEnvSensing))) a.envData = true;
+  return bleproto::recognize(a);
+}
+
 // Does one round of the clock setter: scans for clocks, sets each clock, saves the result.
 void runRound(BLEClient *client) {
-  // Scan for 6 s. Keep the devices that offer the Current Time Service, at most kMaxDevices.
+  // Scan for 6 s. Keep the devices of a known clock family, at most kMaxDevices.
   phase = Phase::Scanning;
   BLEScan *scan = BLEDevice::getScan();
   scan->setActiveScan(true); // an active scan also gets the device names
   scan->setInterval(100);
   scan->setWindow(80);
   BLEScanResults *res = scan->start(6, false);
-  static BLEAdvertisedDevice list[kMaxDevices];
+  static Found list[kMaxDevices];
   int n = 0;
   for (int i = 0; res && i < res->getCount() && n < kMaxDevices; i++) {
     BLEAdvertisedDevice d = res->getDevice(i);
-    if (d.isAdvertisingService(BLEUUID(kService))) list[n++] = d;
+    bleproto::Kind k = kindOf(d);
+    if (k == bleproto::Kind::None) continue;
+    list[n].dev = d;
+    list[n].kind = k;
+    snprintf(list[n].name, sizeof(list[n].name), "%s", d.haveName() ? d.getName().c_str() : "");
+    n++;
   }
   scan->clearResults();
 
@@ -156,7 +312,8 @@ void runRound(BLEClient *client) {
   int good = 0;
   phase = Phase::Setting;
   for (int i = 0; i < n; i++) {
-    String name = list[i].haveName() && list[i].getName().length() ? list[i].getName() : list[i].getAddress().toString();
+    BLEAdvertisedDevice &d = list[i].dev;
+    String name = d.haveName() && d.getName().length() ? d.getName() : d.getAddress().toString();
     snprintf(out[i].name, sizeof(out[i].name), "%s", name.c_str());
     out[i].ok = want && !restart && setOne(client, list[i]);
     good += out[i].ok;
@@ -180,13 +337,13 @@ void task(void *) {
     phase = Phase::Starting;
     restart = false;
     BLEDevice::init("eczas-mini");
-    timeChar = infoChar = nullptr;
+    timeChar = infoChar = stateChar = dstChar = nullptr;
     clients = 0;
     if (cfg.server) serverUp();
     BLEClient *client = cfg.setter ? BLEDevice::createClient() : nullptr;
 
     uint32_t nextRound = millis() + 15000; // the first round starts 15 s after the stack starts
-    uint32_t lastNotify = 0;
+    uint32_t lastNotify = 0, lastDst = millis();
     bool wasLocked = false;
     // Run each 250 ms until Bluetooth must go off or the settings change.
     while (want && !restart) {
@@ -195,6 +352,7 @@ void task(void *) {
       if (cfg.server) {
         if (advertise) { advertise = false; BLEDevice::startAdvertising(); }
         refreshServer();
+        if (millis() - lastDst >= 60000) { lastDst = millis(); refreshDst(); }
         // Notify the clients when the clock becomes locked, and then each 15 minutes.
         if (locked && clients && (!wasLocked || millis() - lastNotify > 15UL * 60UL * 1000UL)) {
           lastNotify = millis();
@@ -214,7 +372,7 @@ void task(void *) {
     // Stop the stack. The outer loop starts it again if Bluetooth must stay on.
     phase = Phase::Starting;
     BLEDevice::deinit(false);
-    timeChar = infoChar = nullptr;
+    timeChar = infoChar = stateChar = dstChar = nullptr;
     clients = 0;
   }
 }

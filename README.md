@@ -136,14 +136,26 @@ Broadcast and multicast packets go out every 16, 32 or 64 seconds, and only when
 
 ### Bluetooth
 
-Set the mode to Bluetooth. The radio uses the Current Time Service (0x1805). The time is the local time of the selected time zone.
+Set the mode to Bluetooth. The time is the local time of the selected time zone.
 
 | Function | Result |
 |---|---|
-| Time server | The radio has the service. A phone or a watch connects and reads the time. |
-| Set clocks | The radio looks for nearby devices that have the service, connects to each device and writes the time. It repeats this every 15 minutes, 1 hour, 6 hours or 24 hours. |
+| Time server | A phone or a watch connects and reads the time. The radio has the Current Time Service (0x1805), the Reference Time Update Service (0x1806) and the Next DST Change Service (0x1807). |
+| Set clocks | The radio looks for nearby clocks that it knows, connects to each clock and writes the time. It repeats this every 15 minutes, 1 hour, 6 hours or 24 hours. |
 
 The two functions operate only when the clock is synchronized.
+
+The radio sets these clocks:
+
+- Clocks with the Current Time Service, for example PineTime with InfiniTime.
+- Thermometers with the PVVX firmware: LYWSD03MMC, MHO-C401, CGG1, CGDK2, MJWSD05MMC, MHO-C122.
+- Qingping BT Clock Lite.
+- ThermoPro TP358 and TP393.
+- Xiaomi LYWSD02. This clock gets the time zone in full hours.
+- Casio Bluetooth watches (G-Shock, Edifice). Not the GW-BX5600, the MTG-B1000 and the MTG-B3000.
+
+A Casio watch is visible only for a short time. Start the connection on the watch (hold the lower left button), then select `Set clocks now` on the radio.
+The radio does not change the world cities of the watch.
 
 ## Alarms
 
@@ -201,7 +213,8 @@ To change or add a text:
 | `src/Conn.*` | Selection of the radio link: off, Bluetooth, WiFi. |
 | `src/WifiMgr.*` | WiFi connection, IPv4 and IPv6 settings. |
 | `src/Ip6Text.h` | IPv6 addresses as text. |
-| `src/Ble.*` | Bluetooth Current Time Service: time server and clock setter. |
+| `src/Ble.*` | Bluetooth: time server and clock setter. |
+| `src/BleProtos.h` | Bluetooth clock families: how to find each clock and the bytes that set it. |
 | `src/Battery.*` | Battery voltage. |
 | `src/Alarm.*` | Alarms and alarm sound. |
 | `src/Ui.*` | Display and knob. |

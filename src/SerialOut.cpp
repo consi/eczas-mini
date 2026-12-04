@@ -5,6 +5,7 @@
 
 #include <Arduino.h>
 #include <esp_timer.h>
+#include <esp_system.h>
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,17 +102,20 @@ int buildNmea(char *buf, uint32_t epoch, bool valid) {
 }
 
 // Print one status line. It starts with '#', thus NMEA parsers ignore it.
+// `up` is the time since start in seconds. `rst` is the cause of the last start
+// (esp_reset_reason: 1 = power on, 3 = software, 4 = crash, 5 to 7 = watchdog, 9 = low voltage).
 void statusLine() {
   eczas::Stats es = eczas::stats();
   discipline::Stats ds = discipline::stats();
   Serial.printf("# state=%s radio=%d frames=%lu ok/%lu aided/%lu err/%lu other signal=%s tone=%.1fHz snr=%.0fdB lock=%d%% "
-                "ppm=%.2f err=%ldus est=%ldus edge=%ldus glitch=%lu tau=%ldus cal=%ldus loc=%s dist=%.0fkm bat=%.2fV\n",
+                "ppm=%.2f err=%ldus est=%ldus edge=%ldus glitch=%lu tau=%ldus cal=%ldus loc=%s dist=%.0fkm bat=%.2fV up=%lus rst=%d\n",
                 discipline::stateName(), (int)radioOk, (unsigned long)es.framesOk, (unsigned long)es.framesAided,
                 (unsigned long)es.framesBad, (unsigned long)es.framesOther, eczas::qualityName(eczas::quality()),
                 es.toneHz, es.snrDb, (int)(es.coherence * 100.0f + 0.5f), discipline::ppm(), (long)ds.lastErrUs,
                 (long)discipline::estErrorUs(), (long)lastEdgeErrUs, (unsigned long)capture::stats().glitches,
                 (long)eczas::tauUs(), (long)eczas::calUs(), eczas::locator(),
-                eczas::distanceKm(), battery::volts());
+                eczas::distanceKm(), battery::volts(),
+                (unsigned long)(esp_timer_get_time() / 1000000), (int)esp_reset_reason());
 }
 
 // Read the remainder of a command line into `num`, for example "9300" from "T9300\n".

@@ -2761,10 +2761,10 @@ void drawPanel(const HomeState &h, bool land) {
     starText(s, us / 1e6);
     if (land) {
       drawStarDial(32, 134, 20, s.lstDeg);
-      text(T(S_STAR_LST), 66, 110, 1, kDim);
-      text(s.lst, 66, 122, 4, kAmber);
-      text(T(S_STAR_GMST), w - 12, 110, 1, kDim, kBg, TR_DATUM);
-      text(s.gmst, w - 12, 122, 4, kWhite, kBg, TR_DATUM);
+      text(T(S_STAR_LST), 66, 112, 1, kDim); // below the sync badge (y 90..108), with a 3 px gap
+      text(s.lst, 66, 124, 4, kAmber);
+      text(T(S_STAR_GMST), w - 12, 112, 1, kDim, kBg, TR_DATUM);
+      text(s.gmst, w - 12, 124, 4, kWhite, kBg, TR_DATUM);
       text(s.pos, 66, 150, 1, kDim);
       text(eczas::locator(), w - 12, 150, 1, kDim, kBg, TR_DATUM);
       text(s.jd, 66, 161, 1, kDim);

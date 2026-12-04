@@ -1,5 +1,5 @@
 // Host test for the e-Czas frame decoder, the demodulator, the IPv6 text functions
-// and the Bluetooth clock protocols.
+// the Bluetooth clock protocols and the astronomy of the home panels.
 // It runs on a PC, not on the ats-mini. The frame vectors come from the e-CzasPL receiver spec, sec. 7.
 // The demodulator test makes a synthetic signal as in sec. 6: 20 frames, phase 0/-35.2 deg,
 // linear ramps of 19 ms, white noise. SNR is the tone power divided by the noise power in 50 Hz.
@@ -9,6 +9,7 @@
 #include "../src/Demod.h"
 #include "../src/Ip6Text.h"
 #include "../src/BleProtos.h"
+#include "../src/Astro.h"
 #include <algorithm>
 #include <initializer_list>
 #include <math.h>
@@ -484,6 +485,37 @@ static void testBleProtos() {
   CHECK(st[0] == 0 && st[1] == 2, "ble: update state");
 }
 
+// Check the astronomy of the home panels against published values.
+static void testAstro() {
+  // Warsaw (52.23 N, 21.01 E), 20 June 2026: sunrise 02:14 UTC, sunset 19:00 UTC (to 3 min).
+  double day = 1781913600.0;
+  astro::RiseSet w = astro::riseSet(false, day, day + 86400, 52.23, 21.01);
+  CHECK(fabs(w.rise - (day + 2 * 3600 + 14 * 60)) < 180, "sunrise Warsaw: %.0f s off", w.rise - (day + 2 * 3600 + 14 * 60));
+  CHECK(fabs(w.set - (day + 19 * 3600)) < 180, "sunset Warsaw: %.0f s off", w.set - (day + 19 * 3600));
+  // Near the pole the sun does not rise in winter and does not set in summer.
+  astro::RiseSet pn = astro::riseSet(false, 1797638400.0, 1797638400.0 + 86400, 80, 0); // 21 Dec 2026
+  CHECK(pn.alwaysDown && !pn.rise, "polar night");
+  astro::RiseSet pd = astro::riseSet(false, day, day + 86400, 80, 0);
+  CHECK(pd.alwaysUp && !pd.set, "polar day");
+  // GMST, Meeus example 12.a: 10 April 1987 0 h UT = 13 h 10 min 46.3668 s.
+  double g = astro::gmst(545011200.0) / 15.0 * 3600.0;
+  CHECK(fabs(g - (13 * 3600 + 10 * 60 + 46.3668)) < 0.1, "GMST: %.3f s off", g - (13 * 3600 + 10 * 60 + 46.3668));
+  // Moon phases of December 2024: new moon 1 Dec 06:21 UTC, full moon 15 Dec 09:02 UTC (to 30 min).
+  double from = 1733011200.0; // 1 Dec 2024 00:00 UTC
+  double nm = astro::nextPhase(from, 0), fm = astro::nextPhase(from, 180);
+  CHECK(fabs(nm - (from + 6 * 3600 + 21 * 60)) < 1800, "new moon: %.0f s off", nm - (from + 6 * 3600 + 21 * 60));
+  CHECK(fabs(fm - (from + 14 * 86400 + 9 * 3600 + 2 * 60)) < 1800, "full moon: %.0f s off", fm - (from + 14 * 86400 + 9 * 3600 + 2 * 60));
+  CHECK(astro::phaseIndex(0) == 0 && astro::phaseIndex(45) == 1 && astro::phaseIndex(92) == 2 && astro::phaseIndex(180) == 4 &&
+        astro::phaseIndex(270) == 6 && astro::phaseIndex(350) == 7 && astro::phaseIndex(357) == 0, "moon phase names");
+  CHECK(fabs(astro::illumination(180) - 1) < 1e-9 && fabs(astro::illumination(90) - 0.5) < 1e-9, "moon illumination");
+  // ISO weeks: 1 Jan 2026 (Thursday) is week 1, 31 Dec 2026 (Thursday) is week 53,
+  // 1 Jan 2027 (Friday) is still week 53, 30 Dec 2024 (Monday) is week 1 of 2025.
+  CHECK(astro::isoWeek(2026, 0, 4) == 1, "ISO week 1 Jan 2026");
+  CHECK(astro::isoWeek(2026, 364, 4) == 53, "ISO week 31 Dec 2026");
+  CHECK(astro::isoWeek(2027, 0, 5) == 53, "ISO week 1 Jan 2027");
+  CHECK(astro::isoWeek(2024, 364, 1) == 1, "ISO week 30 Dec 2024");
+}
+
 static void testIp6() {
   printf("== IPv6 address text\n");
   // Valid addresses and their short form (RFC 5952).
@@ -526,6 +558,7 @@ int main() {
   testVectors();
   testIp6();
   testBleProtos();
+  testAstro();
   testDemod();
   testTracking();
   testWeak();

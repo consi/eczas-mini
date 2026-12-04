@@ -20,6 +20,7 @@ void setCalUs(int32_t us);
 int32_t calUs();
 bool setLocator(const char *loc); // 6 characters, example "JN99MT"; false if not valid
 const char *locator();
+void position(double &lat, double &lon); // the centre of the locator square, degrees (north, east)
 int32_t propUs();
 float distanceKm();
 int32_t tauUs();                  // calibration + propagation

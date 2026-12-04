@@ -270,6 +270,7 @@ float distanceKm() { return distKm; }
 int32_t tauUs() { return cal + prop; }
 void setTauUs(int32_t us) { setCalUs(us - prop); }
 const char *locator() { return loc; }
+void position(double &lat, double &lon) { parseLocator(loc, lat, lon); }
 
 float locatorDistanceKm(const char *s) {
   double lat, lon;

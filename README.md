@@ -12,6 +12,7 @@ The picture shows the radio with a BB Antenna loop. The clock is synchronized to
 ## Functions
 
 - The display shows the time, the date and the quality of the synchronization.
+- The main screen also shows the signal, the sun, the moon, the calendar or the sidereal time.
 - The USB serial port sends NMEA 0183 sentences and a PPS pulse on the DCD line.
 - The radio is an NTP server on the WiFi network, with IPv4 and IPv6.
 - The radio gives the time to Bluetooth devices and sets Bluetooth clocks.
@@ -59,6 +60,20 @@ The knob is the only control. The top right corner of the main screen shows the 
 | Hold | Go back or cancel. |
 
 Press the knob on the main screen to open the settings.
+
+### Main screen panels
+
+Turn the knob on the main screen to select the lower panel. The radio keeps the selection.
+
+| Panel | Contents |
+|---|---|
+| Signal | Signal quality, distance to the transmitter, time frames of the last 30 minutes. |
+| Sun | Sunrise, sunset, day length and its change since yesterday, daylight left or time to sunrise. The graph shows the sun altitude over the day. |
+| Moon | Phase, lit part, age, moonrise, moonset, distance, next full moon and new moon. The graph shows the moon cycle. |
+| Calendar | Day of the year, ISO week, quarter, days to the end of the year. The graph shows the months of the year. |
+| Sidereal time | Local and Greenwich sidereal time, position, Julian date. The dial shows the local sidereal time on 24 hours. |
+
+The panels use the position of the locator and the selected time zone. They need a synchronized clock.
 
 ### First start
 
@@ -218,6 +233,7 @@ To change or add a text:
 | `src/Battery.*` | Battery voltage. |
 | `src/Alarm.*` | Alarms and alarm sound. |
 | `src/Ui.*` | Display and knob. |
+| `src/Astro.h` | Sun, moon, calendar and sidereal time for the main screen panels. |
 | `src/Radio.*` | SI4732 control. |
 | `tools/` | Tests, text and font generators, flash and remote-control scripts. |
 

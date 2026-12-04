@@ -58,6 +58,8 @@ struct Scenario {
   ble::Phase btPhase = ble::Phase::Idle;
   int btFound = 8;  // clocks found in the last Bluetooth round, -1 = no round yet
   bool alarmSec = false; // the alarms have seconds
+  int64_t shiftS = 0;    // added to the simulated clock, to show other times of the day or year
+  double lat = 52.1458, lon = 18.2083; // the position for the home panels (JN99MT)
 } sc;
 
 // The simulated time in ms. It moves only when the simulator adds to it.
@@ -76,7 +78,7 @@ static const int64_t kUtc0 = 1790805527LL;
 // Mocks of the firmware modules. Each function returns a fixed value or a value from sc.
 namespace discipline {
 State state() { return sc.st; }
-int64_t offsetAtUs(uint64_t) { return kUtc0 * 1000000LL - 100000000LL; }
+int64_t offsetAtUs(uint64_t) { return (kUtc0 + sc.shiftS) * 1000000LL - 100000000LL; }
 double ppm() { return -30.61; }
 uint32_t lastFrameAgeS() { return sc.frameAge; }
 int32_t estErrorUs() { return sc.est; }
@@ -88,6 +90,7 @@ void setCalUs(int32_t) {}
 static char loc[7] = "JN99MT";
 bool setLocator(const char *l) { snprintf(loc, sizeof(loc), "%s", l); return true; }
 const char *locator() { return loc; }
+void position(double &lat, double &lon) { lat = sc.lat; lon = sc.lon; }
 int32_t propUs() { return 1203; }
 float distanceKm() { return 1361; }
 float locatorDistanceKm(const char *) { return 1361; }
@@ -476,6 +479,21 @@ int main(int argc, char **argv) {
   sc.v6global = false; shot("home_ipv6_local"); sc.alarmOn = false; shot("home_ipv6_local_wide");
   sc.v6global = true; shot("home_ipv6_wide");
   sc.alarmOn = true; sc.v4 = true; sc.v6 = 0;
+  // the home panels: a turn of the knob selects the next one. The clock shows 21:58 UTC (night).
+  const char *panels[] = {"sun", "moon", "calendar", "star"};
+  for (const char *pn : panels) { turn(1); char n[48]; snprintf(n, sizeof(n), "home_panel_%s", pn); shot(n); }
+  // daytime (+12 h), then the next day, then the polar night and the polar day
+  turn(-3); sc.shiftS = 12 * 3600; shot("home_panel_sun_day");
+  sc.shiftS = 86400 + 3600; shot("home_panel_sun_next_day");
+  sc.lat = 89; shot("home_panel_sun_polar_night");
+  sc.lat = -89; shot("home_panel_sun_polar_day");
+  sc.lat = -33.9; sc.lon = 151.2; turn(1); shot("home_panel_moon_south");
+  turn(2); shot("home_panel_star_south");
+  sc.lat = 52.1458; sc.lon = 18.2083; sc.shiftS = 0;
+  // the last day of a year, in a leap year: week 53, 0 days left
+  turn(-1); sc.shiftS = 1861920000LL - kUtc0 - 600; shot("home_panel_calendar_year_end");
+  sc.shiftS = 0;
+  turn(2); expect(P_HOME, "panels"); shot("home_panel_signal_again");
 
   menu(); sel(M_ROT + 1); shot("menu_rotation");
   if (portrait) goto done; // the menus are always landscape: rotations 0 and 2 test them

@@ -1006,5 +1006,117 @@
  "SCR_SLEEP": {
   "text": "Screen off after",
   "note": "Row label and page title: the screen switches off after this time without the knob being used; the value is like '60 s' or 'off'."
+ },
+ "RISE_FMT": {
+  "text": "rise %s",
+  "note": "Home panel: time when the sun or the moon rises. %s = clock time like 07:32. Medium font, max 140 px."
+ },
+ "SET_FMT": {
+  "text": "set %s",
+  "note": "Home panel: time when the sun or the moon sets. %s = clock time. Medium font, max 140 px."
+ },
+ "SUN_DAY_FMT": {
+  "text": "day length %s",
+  "note": "Home panel, small font, max 140 px: length of the day from sunrise to sunset. %s = span like '7 h 56 min'."
+ },
+ "SUN_CHANGE_FMT": {
+  "text": "%s vs yesterday",
+  "note": "Home panel, small font, max 140 px: change of the day length since yesterday. %s = '+1 min 12 s'."
+ },
+ "SUN_LEFT_FMT": {
+  "text": "daylight left: %s",
+  "note": "Home panel, small font, max 150 px: daylight that remains today. %s = span like '2 h 01 min'."
+ },
+ "SUN_UNTIL_FMT": {
+  "text": "sunrise in: %s",
+  "note": "Home panel, small font, max 150 px: time to the next sunrise. %s = span."
+ },
+ "SUN_UP_ALL": {
+  "text": "the sun does not set",
+  "note": "Home panel, small font, max 150 px: polar day, the sun stays above the horizon."
+ },
+ "SUN_DOWN_ALL": {
+  "text": "the sun does not rise",
+  "note": "Home panel, small font, max 150 px: polar night, the sun stays below the horizon."
+ },
+ "MOON_0": {
+  "text": "new moon",
+  "note": "Name of the moon phase (lower case unless your language needs capitals). Medium font, max 150 px."
+ },
+ "MOON_1": {
+  "text": "waxing crescent",
+  "note": "Name of the moon phase (lower case unless your language needs capitals). Medium font, max 150 px."
+ },
+ "MOON_2": {
+  "text": "first quarter",
+  "note": "Name of the moon phase (lower case unless your language needs capitals). Medium font, max 150 px."
+ },
+ "MOON_3": {
+  "text": "waxing gibbous",
+  "note": "Name of the moon phase (lower case unless your language needs capitals). Medium font, max 150 px."
+ },
+ "MOON_4": {
+  "text": "full moon",
+  "note": "Name of the moon phase (lower case unless your language needs capitals). Medium font, max 150 px."
+ },
+ "MOON_5": {
+  "text": "waning gibbous",
+  "note": "Name of the moon phase (lower case unless your language needs capitals). Medium font, max 150 px."
+ },
+ "MOON_6": {
+  "text": "last quarter",
+  "note": "Name of the moon phase (lower case unless your language needs capitals). Medium font, max 150 px."
+ },
+ "MOON_7": {
+  "text": "waning crescent",
+  "note": "Name of the moon phase (lower case unless your language needs capitals). Medium font, max 150 px."
+ },
+ "MOON_AGE_FMT": {
+  "text": "age %s d",
+  "note": "Home panel, small font, max 90 px: age of the moon in days since the new moon. %s = number like '4,2'. Use the day abbreviation of AGE_D_FMT."
+ },
+ "MOON_FULL_FMT": {
+  "text": "full moon %s",
+  "note": "Home panel, small font, max 100 px (the date and time come in addition): next full moon. %s = '12 Dec 03:44'."
+ },
+ "MOON_NEW_FMT": {
+  "text": "new moon %s",
+  "note": "Home panel, small font, max 100 px (the date and time come in addition): next new moon. %s = '27 Dec 10:20'."
+ },
+ "DATE_DM": {
+  "text": "{D} {m}",
+  "note": "Short date with day and short month only, as written inside a sentence. Tokens: {D} day, {m} short month."
+ },
+ "DIST_KM_FMT": {
+  "text": "%.0f km",
+  "note": "Distance in kilometres, small font. %.0f = number."
+ },
+ "CAL_DAY_FMT": {
+  "text": "day %d of %d",
+  "note": "Home panel, medium font, max 150 px: day of the year. First %d = day number, second = days in the year."
+ },
+ "CAL_WEEK_FMT": {
+  "text": "week %d",
+  "note": "Home panel, medium font, max 100 px: ISO week number."
+ },
+ "CAL_LEFT_FMT": {
+  "text": "to the end of the year: %s",
+  "note": "Home panel, medium font, max 190 px: days to the end of the year. %s = '27 d' (AGE_D_FMT)."
+ },
+ "CAL_QUARTER_FMT": {
+  "text": "quarter %d",
+  "note": "Home panel, medium font, max 100 px: quarter of the year (1 to 4)."
+ },
+ "CAL_YEAR_FMT": {
+  "text": "%s of the year passed",
+  "note": "Home panel, small font, max 170 px: part of the year that has passed. %s = '92,6 %'."
+ },
+ "STAR_LST": {
+  "text": "local sidereal time",
+  "note": "Home panel label, small font, max 120 px: local sidereal time (for telescopes)."
+ },
+ "STAR_GMST": {
+  "text": "Greenwich sidereal time",
+  "note": "Home panel label, small font, max 120 px: Greenwich mean sidereal time."
  }
 }

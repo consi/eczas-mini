@@ -2,6 +2,7 @@
 // tick() reads the knob, sends the input to the active page and draws that page.
 #include "Ui.h"
 #include "Alarm.h"
+#include "Astro.h"
 #include "Battery.h"
 #include "Ble.h"
 #include "Conn.h"
@@ -95,6 +96,7 @@ constexpr int kThemeCount = sizeof(kThemes) / sizeof(kThemes[0]);
 // colour and kWhite is the text colour.
 uint16_t kBg, kAmber, kDim, kFaint, kSel, kGreen, kRed, kYellow, kOrange, kWhite;
 uint16_t kOn, kSoft, kGreenDim; // text on a colour; text of a row that is not selected; weak history bar
+uint16_t kAmberDim;              // weak accent: the parts of a graphic that are not current
 int themeIdx = 0;
 
 uint32_t mix(uint32_t a, uint32_t b, int pct) { // pct percent of colour a, the remainder from colour b
@@ -112,6 +114,7 @@ void applyTheme(int i) {
   kGreen = rgb(t.ok); kRed = rgb(t.bad); kYellow = rgb(t.warn); kOrange = rgb(t.mid); kOn = rgb(t.on);
   kSoft = rgb(mix(t.fg, t.bg, 80));
   kGreenDim = rgb(mix(t.ok, t.bg, 70));
+  kAmberDim = rgb(mix(t.accent, t.bg, 45));
 }
 
 // ---------------- settings owned by the UI ----------------
@@ -2255,6 +2258,8 @@ void drawBattery(int xr, int y) {
   }
 }
 
+void drawPanel(const HomeState &h, bool land); // the lower part of the home screen, below
+
 void drawHomeLandscape(const HomeState &h) {
   char buf[128];
   // top line: the link on the left; the next alarm, the battery and the PPS lamp on the right
@@ -2282,19 +2287,8 @@ void drawHomeLandscape(const HomeState &h) {
   drawBadge(x, 90, h);
   text(h.wide, x + bw + 10, 91, 2, kWhite);
 
-  // signal quality, and the distance to the transmitter
-  drawQuality(10, 112, h.quality);
-  if (h.quality == 0) snprintf(buf, sizeof(buf), "%s", T(S_Q_0)); // "no signal" shows with no prefix
-  else snprintf(buf, sizeof(buf), T(S_SIGNAL_FMT), T(S_Q_0 + h.quality));
-  text(buf, 46, 114, 2, h.quality >= 2 ? kWhite : kDim);
-  snprintf(buf, sizeof(buf), T(S_TX_KM_FMT), eczas::distanceKm());
-  text(buf, kW - 10, 114, 2, kDim, kBg, TR_DATUM);
-
-  // reception history: 60 bars = 30 minutes
-  drawHistory(10, 136, 60, 20);
-  text(T(S_AGO_30), 10, 161, 1, kFaint);
-  text(T(S_FRAMES_RX), kW / 2, 161, 1, kFaint, kBg, TC_DATUM);
-  text(T(S_NOW), kW - 11, 161, 1, kFaint, kBg, TR_DATUM);
+  // the lower part: the panel that the knob selects
+  drawPanel(h, true);
 }
 
 void drawHomePortrait(const HomeState &h) {
@@ -2332,7 +2326,347 @@ void drawHomePortrait(const HomeState &h) {
   } else text(h.line1, cx, 205, 2, kWhite, kBg, MC_DATUM);
   text(h.line2, cx, 226, 2, kDim, kBg, MC_DATUM);
 
-  // signal quality, and the distance to the transmitter
+  // the lower part: the panel that the knob selects
+  drawPanel(h, false);
+}
+
+// ---------------- home panels ----------------
+// The lower part of the home screen shows one panel. A turn of the knob selects the next panel.
+// Each panel has text and one graphic. The panels other than Signal need the time: without it they
+// show only their graphic frame.
+enum HomePanel { HP_SIGNAL, HP_SUN, HP_MOON, HP_CAL, HP_STAR, HP_COUNT };
+int homePanel = HP_SIGNAL;
+bool panelSaved = true;     // false: the selection changed and is not in NVS yet
+uint32_t panelChangedMs = 0;
+
+// Selects the next or the previous panel. The selection goes to NVS 30 s after the last turn:
+// a flash write stops the interrupts for a moment, thus the UI does not write at each turn.
+void turnPanel(int turn) {
+  homePanel = ((homePanel + turn) % HP_COUNT + HP_COUNT) % HP_COUNT;
+  panelSaved = false;
+  panelChangedMs = millis();
+}
+
+// Writes the panel selection when the knob has been still for 30 s.
+void savePanelLater() {
+  if (!panelSaved && millis() - panelChangedMs > 30000) {
+    panelSaved = true;
+    prefs::putInt("panel", homePanel);
+  }
+}
+
+// The small dots that show which panel is visible. `vertical`: a column at x, else a row centred at x.
+void panelDots(int x, int y, bool vertical) {
+  for (int i = 0; i < HP_COUNT; i++) {
+    int px = vertical ? x : x + (i - HP_COUNT / 2) * 8, py = vertical ? y + i * 10 : y;
+    if (i == homePanel) g->fillCircle(px, py, 2, kAmber);
+    else g->fillCircle(px, py, 1, kFaint);
+  }
+}
+
+// ---- formats ----
+// A time span as "7 h 56 min", "56 min" or "40 s". The units come from the age strings.
+void fmtSpan(char *buf, size_t n, int64_t s) {
+  if (s < 0) s = 0;
+  if (s < 60) { snprintf(buf, n, T(S_AGE_S_FMT), (unsigned long)s); return; }
+  char m[24];
+  snprintf(m, sizeof(m), T(S_AGE_MIN_FMT), (unsigned long)(s / 60 % 60));
+  if (s < 3600) { snprintf(buf, n, "%s", m); return; }
+  char h[24];
+  snprintf(h, sizeof(h), T(S_AGE_H_FMT), (unsigned long)(s / 3600));
+  snprintf(buf, n, "%s %s", h, m);
+}
+
+// A change as "+1 min 12 s" or "-40 s".
+void fmtDelta(char *buf, size_t n, int64_t s) {
+  char a[24] = "", b[24];
+  int64_t v = s < 0 ? -s : s;
+  if (v >= 60) snprintf(a, sizeof(a), T(S_AGE_MIN_FMT), (unsigned long)(v / 60));
+  snprintf(b, sizeof(b), T(S_AGE_S_FMT), (unsigned long)(v % 60));
+  if (a[0]) snprintf(buf, n, "%c%s %s", s < 0 ? '-' : '+', a, b);
+  else snprintf(buf, n, "%c%s", s < 0 ? '-' : '+', b);
+}
+
+// The local clock time of a UTC second, as "07:32".
+void fmtClock(char *buf, size_t n, double utc) {
+  time_t t = (time_t)utc;
+  struct tm tm;
+  localtime_r(&t, &tm);
+  snprintf(buf, n, "%02d:%02d", tm.tm_hour, tm.tm_min);
+}
+
+// The local date of a UTC second, as "12 Dec" in the order of the language, and the time
+// ("12 Dec 03:44") if `withTime` is true.
+void fmtDayTime(char *buf, size_t n, double utc, bool withTime) {
+  time_t t = (time_t)utc;
+  struct tm tm;
+  localtime_r(&t, &tm);
+  char d[32];
+  fmtDate(d, sizeof(d), T(S_DATE_DM), tm);
+  if (withTime) snprintf(buf, n, "%s %02d:%02d", d, tm.tm_hour, tm.tm_min);
+  else snprintf(buf, n, "%s", d);
+}
+
+// An angle in degrees as hours, minutes and seconds: 15 degrees = 1 hour.
+void fmtHms(char *buf, size_t n, double deg) {
+  long s = (long)(astro::norm360(deg) / 15.0 * 3600.0) % 86400;
+  snprintf(buf, n, "%02ld:%02ld:%02ld", s / 3600, s / 60 % 60, s % 60);
+}
+
+// ---- data for the panels ----
+// The values that change only once a day are kept here. The UI calculates them again when the
+// local day, the locator or the time zone changes. The search for the rise and set times takes
+// some tens of milliseconds, too long to do for each second.
+struct AstroDay {
+  int64_t dayStart = -1;    // UTC second of the local midnight
+  int64_t dayLen = 86400;   // seconds to the next local midnight (23 h or 25 h on a DST day)
+  double lat = 0, lon = 0;
+  astro::RiseSet sunYest, sun, sunTom, moon; // yesterday, today, tomorrow; the moon today
+  int8_t alt[60] = {};      // the sun altitude at the middle of each 24 minutes of the day
+  int8_t altMax = 0;
+  double nextFull = 0, nextNew = 0;
+} ad;
+
+// The local midnight before `utc`, as a UTC second.
+int64_t localMidnight(int64_t utc) {
+  time_t t = (time_t)utc;
+  struct tm tm;
+  localtime_r(&t, &tm);
+  tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+  tm.tm_isdst = -1; // let mktime find the offset of midnight
+  return (int64_t)mktime(&tm);
+}
+
+// Makes the values in `ad` valid for the UTC second `utc`.
+void astroUpdate(int64_t utc) {
+  double lat, lon;
+  eczas::position(lat, lon);
+  int64_t day = localMidnight(utc);
+  bool newDay = day != ad.dayStart || lat != ad.lat || lon != ad.lon;
+  if (newDay) {
+    ad.dayStart = day;
+    ad.dayLen = localMidnight(day + 30 * 3600) - day;
+    ad.lat = lat;
+    ad.lon = lon;
+    int64_t yest = localMidnight(day - 3600), tom = day + ad.dayLen;
+    ad.sunYest = astro::riseSet(false, (double)yest, (double)day, lat, lon);
+    ad.sun = astro::riseSet(false, (double)day, (double)tom, lat, lon);
+    ad.sunTom = astro::riseSet(false, (double)tom, (double)localMidnight(tom + 30 * 3600), lat, lon);
+    ad.moon = astro::riseSet(true, (double)day, (double)tom, lat, lon);
+    ad.altMax = 0;
+    for (int i = 0; i < 60; i++) {
+      double tt = day + (i + 0.5) * ad.dayLen / 60.0;
+      double a = astro::altitude(astro::sun(tt), tt, lat, lon);
+      ad.alt[i] = (int8_t)lround(a);
+      if (ad.alt[i] > ad.altMax) ad.altMax = ad.alt[i];
+    }
+  }
+  if (newDay || utc >= ad.nextFull || utc >= ad.nextNew) {
+    ad.nextFull = astro::nextPhase((double)utc, 180.0);
+    ad.nextNew = astro::nextPhase((double)utc, 0.0);
+  }
+}
+
+// Day length in seconds from one rise and set. The sun that does not set gives 24 h.
+int64_t dayLength(const astro::RiseSet &r) {
+  if (r.alwaysUp) return 86400;
+  if (r.rise && r.set && r.set > r.rise) return (int64_t)(r.set - r.rise);
+  return 0;
+}
+
+// ---- graphics ----
+// The sun altitude over the local day: one bar for each 24 minutes (60 bars) or 48 minutes (30 bars).
+// Bars above the horizon line are the day, scaled to the highest altitude of the day. Bars below it are
+// the night, deeper when the sun is lower (18 degrees fills them). The bar of the current time is bright.
+void drawSunPath(int x, int yHorizon, int nBins, int up, int down, int64_t utc) {
+  int cur = (int)((utc - ad.dayStart) * nBins / ad.dayLen);
+  int scale = ad.altMax > 10 ? ad.altMax : 10;
+  for (int i = 0; i < nBins; i++) {
+    int k = nBins == 60 ? i : i * 2;
+    int a = nBins == 60 ? ad.alt[k] : (ad.alt[k] + ad.alt[k + 1]) / 2;
+    int bx = x + i * 5;
+    if (a > 0) {
+      int bh = a * up / scale;
+      if (bh < 1) bh = 1;
+      g->fillRect(bx, yHorizon - bh, 4, bh, i == cur ? kWhite : kAmber);
+    } else {
+      int bh = (-a > 18 ? 18 : -a) * down / 18;
+      if (bh < 1) bh = 1;
+      g->fillRect(bx, yHorizon + 1, 4, bh, i == cur ? kWhite : kFaint);
+    }
+  }
+  g->drawFastHLine(x, yHorizon, nBins * 5 - 1, kDim);
+}
+
+// The moon disc with the lit part, as an observer in the northern hemisphere sees it
+// (mirrored in the southern hemisphere). Each row of the disc has a dark part and a lit part;
+// the edge between them (the terminator) is at w * cos(elongation).
+void drawMoonDisc(int cx, int cy, int r, double elong, bool south) {
+  double c = cos(elong * astro::kRad);
+  bool waxing = elong < 180.0;
+  for (int dy = -r; dy <= r; dy++) {
+    int w = (int)lround(sqrt((double)(r * r - dy * dy)));
+    if (!w) continue;
+    g->drawFastHLine(cx - w, cy + dy, 2 * w + 1, kFaint);
+    // the lit part, from a to b, for a waxing moon on the right side
+    int a, b;
+    if (waxing) { a = (int)lround(w * c); b = w; }
+    else { a = -w; b = (int)lround(-w * c); }
+    if (south) { int t = -a; a = -b; b = t; }
+    if (b > a) g->drawFastHLine(cx + a, cy + dy, b - a + 1, kWhite);
+  }
+}
+
+// The cycle of the moon from one new moon to the next, as a line with a mark at each main phase.
+// The full moon mark is longer. The dot is the moon now.
+void drawLunation(int x, int y, int w, double elong) {
+  g->drawFastHLine(x, y, w, kFaint);
+  for (int i = 0; i <= 4; i++) {
+    int tx = x + i * (w - 1) / 4, th = i == 2 ? 4 : 2;
+    g->fillRect(tx, y - th, 1, 2 * th + 1, kDim);
+  }
+  g->fillCircle(x + (int)(elong / 360.0 * (w - 1)), y, 3, kAmber);
+}
+
+// The year as 12 boxes, one for each month, with a width for its number of days.
+// Past months are dim, the current month fills up to today, future months are faint.
+void drawYear(int x, int y, int w, int h, const struct tm &tm) {
+  static const int kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  int year = tm.tm_year + 1900, diy = astro::daysInYear(year), start = 0;
+  for (int m = 0; m < 12; m++) {
+    int len = kDays[m] + (m == 1 && astro::leapYear(year));
+    int x0 = x + start * w / diy, x1 = x + (start + len) * w / diy - 2; // 2 px gap between months
+    if (m < tm.tm_mon) g->fillRect(x0, y, x1 - x0, h, kAmberDim);
+    else if (m > tm.tm_mon) g->fillRect(x0, y, x1 - x0, h, kFaint);
+    else {
+      int done = (x1 - x0) * tm.tm_mday / len;
+      g->fillRect(x0, y, x1 - x0, h, kFaint);
+      g->fillRect(x0, y, done, h, kAmber);
+    }
+    start += len;
+  }
+}
+
+// A 24-hour dial for the local sidereal time: 0 h at the top, the hand turns clockwise.
+// The marks are at 0, 6, 12 and 18 h.
+void drawStarDial(int cx, int cy, int r, double lstDeg) {
+  g->drawCircle(cx, cy, r, kDim);
+  for (int i = 0; i < 4; i++) {
+    double a = i * M_PI / 2;
+    g->fillCircle(cx + (int)lround(sin(a) * (r - 3)), cy - (int)lround(cos(a) * (r - 3)), 1, kDim);
+  }
+  double a = lstDeg * astro::kRad;
+  for (int k = 0; k <= r - 5; k++) g->drawPixel(cx + (int)lround(sin(a) * k), cy - (int)lround(cos(a) * k), kAmber);
+  g->fillCircle(cx + (int)lround(sin(a) * (r - 5)), cy - (int)lround(cos(a) * (r - 5)), 2, kAmber);
+  g->fillCircle(cx, cy, 1, kWhite);
+}
+
+// ---- the panels ----
+// The text of the sun panel. `left`: the time to sunset, or to sunrise.
+struct SunText { char rise[32], set[32], len[48], change[48], left[64]; };
+
+void sunText(SunText &s, int64_t utc) {
+  char a[24];
+  if (ad.sun.rise) { fmtClock(a, sizeof(a), ad.sun.rise); snprintf(s.rise, sizeof(s.rise), T(S_RISE_FMT), a); }
+  else snprintf(s.rise, sizeof(s.rise), T(S_RISE_FMT), "--:--");
+  if (ad.sun.set) { fmtClock(a, sizeof(a), ad.sun.set); snprintf(s.set, sizeof(s.set), T(S_SET_FMT), a); }
+  else snprintf(s.set, sizeof(s.set), T(S_SET_FMT), "--:--");
+  int64_t len = dayLength(ad.sun), lenY = dayLength(ad.sunYest);
+  char b[32];
+  fmtSpan(b, sizeof(b), len);
+  snprintf(s.len, sizeof(s.len), T(S_SUN_DAY_FMT), b);
+  fmtDelta(b, sizeof(b), len - lenY);
+  snprintf(s.change, sizeof(s.change), T(S_SUN_CHANGE_FMT), b);
+  // the time left: to the sunset in the day, else to the next sunrise
+  if (ad.sun.alwaysUp) snprintf(s.left, sizeof(s.left), "%s", T(S_SUN_UP_ALL));
+  else if (ad.sun.alwaysDown && !ad.sunTom.rise) snprintf(s.left, sizeof(s.left), "%s", T(S_SUN_DOWN_ALL));
+  else if (ad.sun.rise && utc < ad.sun.rise) { fmtSpan(b, sizeof(b), (int64_t)ad.sun.rise - utc); snprintf(s.left, sizeof(s.left), T(S_SUN_UNTIL_FMT), b); }
+  else if (ad.sun.set && utc < ad.sun.set) { fmtSpan(b, sizeof(b), (int64_t)ad.sun.set - utc); snprintf(s.left, sizeof(s.left), T(S_SUN_LEFT_FMT), b); }
+  else if (ad.sunTom.rise) { fmtSpan(b, sizeof(b), (int64_t)ad.sunTom.rise - utc); snprintf(s.left, sizeof(s.left), T(S_SUN_UNTIL_FMT), b); }
+  else snprintf(s.left, sizeof(s.left), "%s", T(S_SUN_DOWN_ALL));
+}
+
+// The text of the moon panel.
+struct MoonText {
+  char phase[48], lit[16], age[32], rise[32], set[32], dist[24];
+  char full[48], next[48];        // next full moon and next new moon, with date and time
+  char fullDay[48], nextDay[48];  // the same with the date only, for a narrow space
+  double elong;
+};
+
+void moonText(MoonText &m, int64_t utc) {
+  m.elong = astro::elongation((double)utc);
+  snprintf(m.phase, sizeof(m.phase), "%s", T(S_MOON_0 + astro::phaseIndex(m.elong)));
+  snprintf(m.lit, sizeof(m.lit), "%d %%", (int)lround(astro::illumination(m.elong) * 100));
+  char a[24];
+  fmtDec(a, sizeof(a), astro::ageDays(m.elong), 1);
+  snprintf(m.age, sizeof(m.age), T(S_MOON_AGE_FMT), a);
+  if (ad.moon.rise) fmtClock(a, sizeof(a), ad.moon.rise); else strcpy(a, "--:--");
+  snprintf(m.rise, sizeof(m.rise), T(S_RISE_FMT), a);
+  if (ad.moon.set) fmtClock(a, sizeof(a), ad.moon.set); else strcpy(a, "--:--");
+  snprintf(m.set, sizeof(m.set), T(S_SET_FMT), a);
+  char d[40];
+  fmtDayTime(d, sizeof(d), ad.nextFull, true);
+  snprintf(m.full, sizeof(m.full), T(S_MOON_FULL_FMT), d);
+  fmtDayTime(d, sizeof(d), ad.nextFull, false);
+  snprintf(m.fullDay, sizeof(m.fullDay), T(S_MOON_FULL_FMT), d);
+  fmtDayTime(d, sizeof(d), ad.nextNew, true);
+  snprintf(m.next, sizeof(m.next), T(S_MOON_NEW_FMT), d);
+  fmtDayTime(d, sizeof(d), ad.nextNew, false);
+  snprintf(m.nextDay, sizeof(m.nextDay), T(S_MOON_NEW_FMT), d);
+  snprintf(m.dist, sizeof(m.dist), T(S_DIST_KM_FMT), astro::moon((double)utc).distKm);
+}
+
+// The text of the calendar panel.
+struct CalText { char day[48], week[32], left[48], quarter[32], year[48]; };
+
+void calText(CalText &c, const struct tm &tm) {
+  int year = tm.tm_year + 1900, diy = astro::daysInYear(year);
+  snprintf(c.day, sizeof(c.day), T(S_CAL_DAY_FMT), tm.tm_yday + 1, diy);
+  snprintf(c.week, sizeof(c.week), T(S_CAL_WEEK_FMT), astro::isoWeek(year, tm.tm_yday, tm.tm_wday));
+  char a[24];
+  snprintf(a, sizeof(a), T(S_AGE_D_FMT), (unsigned long)(diy - tm.tm_yday - 1));
+  snprintf(c.left, sizeof(c.left), T(S_CAL_LEFT_FMT), a);
+  snprintf(c.quarter, sizeof(c.quarter), T(S_CAL_QUARTER_FMT), tm.tm_mon / 3 + 1);
+  double done = (tm.tm_yday * 86400.0 + tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec) / (diy * 86400.0);
+  fmtDec(a, sizeof(a), floor(done * 1000) / 10, 1); // round down: 100 % only when the year is over
+  strcat(a, " %");
+  snprintf(c.year, sizeof(c.year), T(S_CAL_YEAR_FMT), a);
+}
+
+// The text of the sidereal time panel.
+struct StarText { char lst[16], gmst[16], pos[48], jd[32]; double lstDeg; };
+
+void starText(StarText &s, double utc) {
+  s.lstDeg = astro::lst(utc, ad.lon);
+  fmtHms(s.lst, sizeof(s.lst), s.lstDeg);
+  fmtHms(s.gmst, sizeof(s.gmst), astro::gmst(utc));
+  char la[16], lo[16], j[24];
+  fmtDec(la, sizeof(la), fabs(ad.lat), 2);
+  fmtDec(lo, sizeof(lo), fabs(ad.lon), 2);
+  snprintf(s.pos, sizeof(s.pos), "%s\xC2\xB0 %c   %s\xC2\xB0 %c", la, ad.lat < 0 ? 'S' : 'N', lo, ad.lon < 0 ? 'W' : 'E');
+  fmtDec(j, sizeof(j), astro::julian(utc), 4);
+  snprintf(s.jd, sizeof(s.jd), "JD %s", j);
+}
+
+// The signal panel: the quality, the distance to the transmitter and the reception history.
+void signalPanel(const HomeState &h, bool land) {
+  char buf[64];
+  if (land) {
+    drawQuality(10, 112, h.quality);
+    if (h.quality == 0) snprintf(buf, sizeof(buf), "%s", T(S_Q_0)); // "no signal" shows with no prefix
+    else snprintf(buf, sizeof(buf), T(S_SIGNAL_FMT), T(S_Q_0 + h.quality));
+    text(buf, 46, 114, 2, h.quality >= 2 ? kWhite : kDim);
+    snprintf(buf, sizeof(buf), T(S_TX_KM_FMT), eczas::distanceKm());
+    text(buf, kW - 10, 114, 2, kDim, kBg, TR_DATUM);
+    // reception history: 60 bars = 30 minutes
+    drawHistory(10, 136, 60, 20);
+    text(T(S_AGO_30), 10, 161, 1, kFaint);
+    text(T(S_FRAMES_RX), kW / 2, 161, 1, kFaint, kBg, TC_DATUM);
+    text(T(S_NOW), kW - 11, 161, 1, kFaint, kBg, TR_DATUM);
+    return;
+  }
+  const int w = kH, cx = kH / 2;
   snprintf(buf, sizeof(buf), "%s", T(S_Q_0 + h.quality));
   int tw = textW(buf, 2);
   int x = cx - (34 + tw) / 2;
@@ -2340,11 +2674,111 @@ void drawHomePortrait(const HomeState &h) {
   text(buf, x + 34, 244, 2, h.quality >= 2 ? kWhite : kDim);
   snprintf(buf, sizeof(buf), T(S_KM_FROM_TX_FMT), eczas::distanceKm());
   text(buf, cx, 268, 2, kDim, kBg, MC_DATUM);
-
   // reception history: 30 bars = 15 minutes
   drawHistory(10, 284, 30, 20);
   text(T(S_AGO_15), 10, 309, 1, kFaint);
   text(T(S_NOW), w - 11, 309, 1, kFaint, kBg, TR_DATUM);
+}
+
+// Draws the selected panel in the lower part of the home screen, and the panel dots.
+// Landscape: the area is y 106..170, the dots are a column at the right edge.
+// Portrait: the area is y 236..320, the dots are a column at the right edge.
+void drawPanel(const HomeState &h, bool land) {
+  const int w = land ? kW : kH, cx = w / 2;
+  panelDots(w - 4, land ? 114 : 246, true);
+  if (homePanel == HP_SIGNAL || !h.haveTime) { signalPanel(h, land); return; }
+  int64_t us = utcNowUs();
+  int64_t utc = us / 1000000LL;
+  astroUpdate(utc);
+
+  if (homePanel == HP_SUN) {
+    SunText s;
+    sunText(s, utc);
+    if (land) {
+      text(s.rise, 10, 112, 2, kWhite);
+      text(s.set, w - 12, 112, 2, kWhite, kBg, TR_DATUM);
+      drawSunPath(10, 141, 60, 12, 6, utc);
+      text(s.len, 10, 150, 1, kDim);
+      text(s.change, w - 12, 150, 1, kDim, kBg, TR_DATUM);
+      text(s.left, cx, 161, 1, kAmber, kBg, TC_DATUM);
+    } else {
+      text(s.rise, cx, 246, 2, kWhite, kBg, MC_DATUM);
+      text(s.set, cx, 264, 2, kWhite, kBg, MC_DATUM);
+      drawSunPath(10, 287, 30, 10, 5, utc);
+      text(s.len, cx, 300, 1, kDim, kBg, MC_DATUM);
+      text(s.left, cx, 312, 1, kAmber, kBg, MC_DATUM);
+    }
+  } else if (homePanel == HP_MOON) {
+    MoonText m;
+    moonText(m, utc);
+    bool south = ad.lat < 0;
+    if (land) {
+      drawMoonDisc(32, 134, 20, m.elong, south);
+      text(m.dist, 32, 161, 1, kDim, kBg, TC_DATUM);
+      text(m.phase, 66, 112, 2, kWhite);
+      text(m.lit, w - 12, 112, 2, kWhite, kBg, TR_DATUM);
+      char rs[80];
+      snprintf(rs, sizeof(rs), "%s   %s", m.rise, m.set);
+      text(rs, 66, 133, 1, kDim);
+      text(m.age, w - 12, 133, 1, kDim, kBg, TR_DATUM);
+      drawLunation(66, 151, w - 12 - 66, m.elong);
+      // full moon on the left, new moon on the right; without the times if the two do not fit
+      bool wide = textW(m.full, 1) + textW(m.next, 1) + 12 <= w - 12 - 66;
+      text(wide ? m.full : m.fullDay, 66, 161, 1, kAmber);
+      text(wide ? m.next : m.nextDay, w - 12, 161, 1, kDim, kBg, TR_DATUM);
+    } else {
+      text(m.phase, cx, 244, 2, kWhite, kBg, MC_DATUM);
+      drawMoonDisc(24, 270, 14, m.elong, south);
+      char la[48];
+      snprintf(la, sizeof(la), "%s   %s", m.lit, m.age);
+      text(la, 46, 254, 1, kWhite);
+      text(m.rise, 46, 265, 1, kDim);
+      text(m.set, 46, 276, 1, kDim);
+      drawLunation(10, 292, w - 26, m.elong);
+      text(m.full, cx, 302, 1, kAmber, kBg, MC_DATUM);
+      text(m.next, cx, 313, 1, kDim, kBg, MC_DATUM);
+    }
+  } else if (homePanel == HP_CAL) {
+    CalText c;
+    calText(c, h.tm);
+    if (land) {
+      text(c.day, 10, 112, 2, kWhite);
+      text(c.week, w - 12, 112, 2, kWhite, kBg, TR_DATUM);
+      text(c.left, 10, 131, 2, kDim);
+      text(c.quarter, w - 12, 131, 2, kDim, kBg, TR_DATUM);
+      drawYear(10, 150, w - 22, 7, h.tm);
+      text(c.year, cx, 161, 1, kAmber, kBg, TC_DATUM);
+    } else {
+      text(c.day, cx, 246, 2, kWhite, kBg, MC_DATUM);
+      snprintf(c.day, sizeof(c.day), "%s   %s", c.week, c.quarter);
+      text(c.day, cx, 264, 2, kWhite, kBg, MC_DATUM);
+      text(c.left, cx, 281, 1, kDim, kBg, MC_DATUM);
+      drawYear(10, 291, w - 26, 7, h.tm);
+      text(c.year, cx, 310, 1, kAmber, kBg, MC_DATUM);
+    }
+  } else {
+    StarText s;
+    starText(s, us / 1e6);
+    if (land) {
+      drawStarDial(32, 134, 20, s.lstDeg);
+      text(T(S_STAR_LST), 66, 110, 1, kDim);
+      text(s.lst, 66, 122, 4, kAmber);
+      text(T(S_STAR_GMST), w - 12, 110, 1, kDim, kBg, TR_DATUM);
+      text(s.gmst, w - 12, 122, 4, kWhite, kBg, TR_DATUM);
+      text(s.pos, 66, 150, 1, kDim);
+      text(eczas::locator(), w - 12, 150, 1, kDim, kBg, TR_DATUM);
+      text(s.jd, 66, 161, 1, kDim);
+    } else {
+      text(T(S_STAR_LST), cx, 242, 1, kDim, kBg, MC_DATUM);
+      text(s.lst, cx, 260, 4, kAmber, kBg, MC_DATUM);
+      drawStarDial(26, 296, 18, s.lstDeg);
+      char gm[40];
+      snprintf(gm, sizeof(gm), "GMST %s", s.gmst);
+      text(gm, 52, 280, 1, kWhite);
+      text(s.pos, 52, 292, 1, kDim);
+      text(s.jd, 52, 304, 1, kDim);
+    }
+  }
 }
 
 // Selects the layout from the shape of the draw target.
@@ -2429,6 +2863,7 @@ void input(const In &in) {
   switch (page()) {
     case P_HOME:
       if (in.click) { menuLs = ListState(); menuLs.sel = 1; push(P_MENU); }
+      else if (in.turn) { turnPanel(in.turn); dirty = true; }
       break;
     case P_MENU: inputMenu(in); break;
     case P_CONN: inputConn(in); break;
@@ -2531,6 +2966,8 @@ void begin() {
     zoneIdx = p.getInt("zone", 0);
     if (zoneIdx < 0 || zoneIdx >= kZoneCount) zoneIdx = 0;
     rotation = (uint8_t)(p.getInt("rot", 0) & 3);
+    homePanel = p.getInt("panel", HP_SIGNAL);
+    if (homePanel < 0 || homePanel >= HP_COUNT) homePanel = HP_SIGNAL;
     setLanguage(p.getInt("lang", 0));
     themeIdx = p.getInt("theme", 0);
     p.end();
@@ -2613,6 +3050,7 @@ void tick() {
   }
 
   if (in.turn || in.click || in.hold) input(in);
+  savePanelLater();
 
   if (screenOff) return; // no drawing while the screen is off; the wake-up redraws the page
 

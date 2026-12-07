@@ -2,7 +2,8 @@
 # FQBN: the board name and board options for arduino-cli.
 ARDUINO_CLI := arduino-cli
 # The esp32 core of the build. 3.3.3 has ESP-IDF v5.5.1. Change it only with a new test of the time outputs.
-CORE        := esp32:esp32@3.3.3
+CORE_VERSION := 3.3.3
+CORE        := esp32:esp32@$(CORE_VERSION)
 CORE_URL    := https://espressif.github.io/arduino-esp32/package_esp32_index.json
 FQBN        := esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=default,PSRAM=opi,FlashSize=16M,FlashMode=qio,PartitionScheme=app3M_fat9M_16MB,DebugLevel=none
 PORT        ?= /dev/ttyACM0
@@ -21,6 +22,8 @@ BUILD_EPOCH := $(shell date +%s)
 # (tools/remote.py).
 DEBUG ?= 0
 DEFINES := -DECZAS_BUILD_EPOCH=$(BUILD_EPOCH)
+# The ESP-IDF and TinyUSB headers give many "missing initializer" warnings (-Wextra) for their register structs.
+DEFINES += -Wno-missing-field-initializers
 ifeq ($(DEBUG),1)
 DEFINES += -DECZAS_DEBUG
 endif
@@ -30,7 +33,8 @@ endif
 OTA_PASSWORD_FILE := .ota-password
 OTA_HOST ?= eczas-mini.local
 ESPOTA = $(lastword $(wildcard $(shell $(ARDUINO_CLI) config get directories.data)/packages/esp32/hardware/esp32/*/tools/espota.py))
-BIN := build/esp32.esp32.esp32s3/eczas-mini.ino.bin
+BUILD_DIR := build/esp32.esp32.esp32s3
+BIN := $(BUILD_DIR)/eczas-mini.ino.bin
 
 OPTIONS := \
 	--build-property "compiler.cpp.extra_flags=$(DEFINES)" \
@@ -41,6 +45,8 @@ all: build
 # Compile the firmware. The -e option also puts the binaries in build/.
 build: version
 	$(ARDUINO_CLI) compile -e --fqbn $(FQBN) $(OPTIONS) .
+	@# boot_app0.bin (otadata that selects app0) is not in the export. A USB flash and the release need it.
+	cp "$$($(ARDUINO_CLI) config get directories.data)/packages/esp32/hardware/esp32/$(CORE_VERSION)/tools/partitions/boot_app0.bin" $(BUILD_DIR)/
 
 # Write src/Version.h. Change the file only when the version changes, to keep the build cache.
 version:

@@ -3,6 +3,8 @@
 #pragma once
 
 #define USER_SETUP_ID 206
+// No library notes at build time. They say "no touch" and "no DMA in parallel mode": both are known for this board.
+#define DISABLE_ALL_LIBRARY_WARNINGS
 
 #define ST7789_DRIVER
 #define INIT_SEQUENCE_3

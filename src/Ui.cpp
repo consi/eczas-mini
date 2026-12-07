@@ -470,7 +470,7 @@ void fmtDate(char *buf, size_t n, const char *fmt, const struct tm &tm) {
   buf[0] = 0;
   for (const char *p = fmt; *p && o + 1 < n; p++) {
     if (p[0] == '{' && p[1] && p[2] == '}') {
-      char num[8];
+      char num[12]; // any int
       const char *s = "";
       switch (p[1]) {
         case 'W': s = T(S_DAY_0 + tm.tm_wday); break;
@@ -1474,12 +1474,11 @@ void connRow(int i, Row &r) {
       int room = (kW - 12) - (10 + textW(r.label, 2)) - 12;
       int len = (int)strlen(r.value);
       if (textW(r.value, 2) > room) {
-        while (len > 1) {
-          r.value[--len] = 0;
-          char t[sizeof(r.value) + 2];
-          snprintf(t, sizeof(t), "%s..", r.value);
-          if (textW(t, 2) <= room) { snprintf(r.value, sizeof(r.value), "%s", t); break; }
-        }
+        // Remove characters until the text with ".." fits. len + 2 < sizeof(r.value) here.
+        do {
+          len--;
+          memcpy(r.value + len, "..", 3);
+        } while (len > 1 && textW(r.value, 2) > room);
       }
       break;
     }
@@ -2016,7 +2015,7 @@ struct HomeState {
   uint16_t badgeColor;
   char line1[64];      // locked: accuracy; else the thing that the receiver waits for
   char line2[64];      // locked: age of the last frame
-  char wide[128];       // line1 and line2 on one line
+  char wide[64 + 4 + 64]; // line1 and line2 on one line
   bool accuracy;       // line1 is a +/- value
   int quality;         // signal quality, 0 = no signal
   char alarm[12];      // next alarm "07:00" ("07:00:30" when it has seconds) or empty
@@ -2037,7 +2036,7 @@ void infoLine(const char *label, const char *value) {
 }
 
 void drawInfo() {
-  char right[8], v[96];
+  char right[24], v[96]; // two ints and "/"
   snprintf(right, sizeof(right), "%d/%d", infoPage + 1, kInfoPages);
   titleBar(T(kInfoTitles[infoPage]), right);
   infoY = 23;
@@ -2615,7 +2614,7 @@ void sunText(SunText &s, int64_t utc) {
   if (ad.sun.set) { fmtClock(a, sizeof(a), ad.sun.set); snprintf(s.set, sizeof(s.set), T(S_SET_FMT), a); }
   else snprintf(s.set, sizeof(s.set), T(S_SET_FMT), "--:--");
   int64_t len = dayLength(ad.sun), lenY = dayLength(ad.sunYest);
-  char b[32];
+  char b[64]; // fmtSpan, fmtDelta: a sign, two parts of up to 23 characters and a space
   fmtSpan(b, sizeof(b), len);
   snprintf(s.len, sizeof(s.len), T(S_SUN_DAY_FMT), b);
   fmtDelta(b, sizeof(b), len - lenY);
@@ -2772,7 +2771,7 @@ void drawPanel(const HomeState &h, bool land) {
     } else {
       text(m.phase, cx, 244, 2, kWhite, kBg, MC_DATUM);
       drawMoonDisc(24, 270, 14, m.elong, south);
-      char la[48];
+      char la[sizeof(m.lit) + 3 + sizeof(m.age)];
       snprintf(la, sizeof(la), "%s   %s", m.lit, m.age);
       text(la, 46, 254, 1, kWhite);
       text(m.rise, 46, 265, 1, kDim);
@@ -2793,8 +2792,9 @@ void drawPanel(const HomeState &h, bool land) {
       text(c.year, cx, 161, 1, kAmber, kBg, TC_DATUM);
     } else {
       text(c.day, cx, 246, 2, kWhite, kBg, MC_DATUM);
-      snprintf(c.day, sizeof(c.day), "%s   %s", c.week, c.quarter);
-      text(c.day, cx, 264, 2, kWhite, kBg, MC_DATUM);
+      char wq[sizeof(c.week) + 3 + sizeof(c.quarter)];
+      snprintf(wq, sizeof(wq), "%s   %s", c.week, c.quarter);
+      text(wq, cx, 264, 2, kWhite, kBg, MC_DATUM);
       text(c.left, cx, 281, 1, kDim, kBg, MC_DATUM);
       drawYear(10, 291, w - 26, 7, h.tm);
       text(c.year, cx, 310, 1, kAmber, kBg, MC_DATUM);

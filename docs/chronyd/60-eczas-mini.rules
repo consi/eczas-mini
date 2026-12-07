@@ -1,0 +1,4 @@
+# /etc/udev/rules.d/60-eczas-mini.rules
+# The radio is /dev/gps0. ModemManager does not touch it.
+# The bootloader (USB JTAG/serial debug unit) does not match: gpsd keeps away during a flash.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", ATTRS{product}=="ESP32S3_DEV", SYMLINK+="gps0", ENV{ID_MM_DEVICE_IGNORE}="1"

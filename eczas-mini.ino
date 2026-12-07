@@ -8,8 +8,10 @@
 //   - It runs an NTP server on WiFi, for IPv4 and IPv6 (src/NtpServer.h).
 //   - It runs the Bluetooth LE Current Time Service (src/Ble.h).
 //   - It shows a status UI and takes settings from the knob (src/Ui.h).
+//   - It takes firmware updates over WiFi (src/Ota.h).
 //
-// When the clock is locked, the serial port sends only NMEA text. Host commands (src/SerialOut.cpp):
+// When the clock is locked, the serial port sends only NMEA text. Host commands (src/SerialOut.cpp),
+// only at the start of a line:
 // 's' prints a status line that starts with '#'. "C<us>\n" sets the device calibration.
 // "T<us>\n" sets the total receiver delay (calibration + propagation).
 // "L<locator>\n" sets the Maidenhead locator. "D<ppm>\n" sets the crystal drift.
@@ -24,6 +26,7 @@
 #include "src/NtpServer.h"
 #include "src/Ui.h"
 #include "src/Battery.h"
+#include "src/Ota.h"
 
 bool radioOk = false; // true when the SI4732 started correctly; the status line shows it
 
@@ -38,12 +41,14 @@ void setup() {
   eczas::begin();
   conn::begin();
   ntpserver::begin();
+  ota::begin();
   ui::begin();
 }
 
-// Main loop: read the battery and update the UI.
+// Main loop: read the battery, update the UI and serve the firmware update.
 void loop() {
   battery::tick();
   ui::tick();
+  ota::tick(); // firmware update over WiFi; a running update blocks here until it ends
   delay(ui::asleep() ? 25 : 10); // An interrupt reads the knob, thus a slow loop loses no input.
 }

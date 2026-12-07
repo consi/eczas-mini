@@ -15,6 +15,8 @@
 #include "../../src/Battery.h"
 #include "../../src/Ble.h"
 #include "../../src/Conn.h"
+#include "../../src/Ota.h"
+#include "../../src/Restart.h"
 #include "../../src/Capture.h"
 #include "../../src/Discipline.h"
 #include "../../src/Eczas.h"
@@ -44,6 +46,7 @@ struct Scenario {
   int quality = 0;
   wifimgr::State wifi = wifimgr::State::Off;
   bool creds = false;
+  int otaPw = 0;           // update password: 0 off, 1 typical, 2 longest
   bool dhcp = true;
   bool alarmOn = false;
   int ringing = 0; // 0 no, 1 alarm, 2 sound test
@@ -146,6 +149,15 @@ int devices(Device out[kMaxDevices]) {
   for (int i = 0; i < n; i++) { snprintf(out[i].name, sizeof(out[i].name), "%s", names[i % 4]); out[i].ok = i != 2; }
   return n;
 }
+}
+namespace restart { void now() {} }
+namespace ota {
+// The longest password: 32 characters.
+const char *password() { return sc.otaPw == 0 ? "" : sc.otaPw == 1 ? "Kx7pQm2vRt9a" : "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"; }
+bool setPassword(const char *) { return true; }
+bool enabled() { return sc.otaPw != 0; }
+void suggest(char *out, size_t n) { snprintf(out, n, "Kx7pQm2vRt9a"); }
+bool running() { return sc.otaPw != 0; }
 }
 namespace wifimgr {
 void tick() {}
@@ -558,6 +570,14 @@ int main(int argc, char **argv) {
   sc.ntpAll = false; key('h'); expect(P_CONN, "ntp left");
 
   connRow(C_PSAVE); key('e'); shot("conn_psave_toggled");
+  // firmware update over WiFi: off, a password, the longest password; the choice and the keyboard
+  connRow(C_OTA); shot("conn_ota_off");
+  sc.otaPw = 1; shot("conn_ota_on");
+  sc.otaPw = 2; shot("conn_ota_longest");
+  key('e'); expect(P_CHOICE, "ota choice"); shot("ota_choice");
+  sel(2); key('e'); expect(P_TEXT, "ota keyboard"); shot("ota_keyboard_longest"); key('h');
+  if (ui::hostPage() == P_CONFIRM) { turn(1); key('e'); }
+  sc.otaPw = 0; expect(P_CONN, "ota left");
   connRow(C_FORGET); key('e'); expect(P_CONFIRM, "forget"); shot("wifi_forget_confirm"); turn(1); shot("wifi_forget_confirm_2"); key('h');
   connRow(C_PASSWORD); key('e'); expect(P_TEXT, "change password"); shot("keyboard_password");
   for (int pg = 1; pg < 4; pg++) { sel(-7 + pg); key('e'); char n[32]; snprintf(n, sizeof(n), "keyboard_page_%d", pg); shot(n); }

@@ -1,0 +1,4 @@
+# /etc/default/gpsd
+DEVICES="/dev/gps0"
+GPSD_OPTIONS="-n"
+USBAUTO="false"

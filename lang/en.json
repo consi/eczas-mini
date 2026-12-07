@@ -211,6 +211,18 @@
   "text": "Forget this network",
   "note": "List row."
  },
+ "OTA": {
+  "text": "Update over WiFi",
+  "note": "Row label and choice title: firmware update over WiFi. The row value is the update password, or 'off'."
+ },
+ "OTA_SET": {
+  "text": "Set password",
+  "note": "Choice option: switch the firmware update on with a password (opens the keyboard)."
+ },
+ "OTA_PW_T": {
+  "text": "Update password",
+  "note": "Title of the keyboard for the firmware update password (8 to 32 characters)."
+ },
  "FORGET_Q_FMT": {
   "text": "Forget \"%.24s\"?",
   "note": "Dialog question (medium font). Wraps onto two lines of 300 px each at a space; keep it under about 560 px in total. Use plain ASCII double quotes around the name."

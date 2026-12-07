@@ -1,0 +1,90 @@
+# Release: on a tag v<version>, build and test the firmware, make a GitHub release with the
+# binaries, then update the web flasher on GitHub Pages with all releases.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Cache the esp32 core and the libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-${{ hashFiles('Makefile') }}
+
+      - name: Install the core and the libraries
+        run: make deps
+
+      - name: Test
+        run: make test
+
+      - name: Build
+        run: make build VERSION="${GITHUB_REF_NAME#v}"
+
+      - name: Collect the release files
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          B=build/esp32.esp32.esp32s3
+          mkdir dist
+          cp "$B/eczas-mini.ino.bin"            "dist/eczas-mini-$V.bin"
+          cp "$B/eczas-mini.ino.bootloader.bin" "dist/eczas-mini-$V-bootloader.bin"
+          cp "$B/eczas-mini.ino.partitions.bin" "dist/eczas-mini-$V-partitions.bin"
+          cp "$B/boot_app0.bin"                 "dist/eczas-mini-$V-boot_app0.bin"
+          (cd dist && sha256sum *.bin > SHA256SUMS)
+
+      - name: Make the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          cat > notes.md <<EOF
+          Update over WiFi: \`make ota\` with \`eczas-mini-$V.bin\`, or https://consi.github.io/eczas-mini/ over USB.
+
+          Over USB with esptool (the settings stay):
+          \`\`\`
+          esptool --chip esp32s3 write-flash 0x0 eczas-mini-$V-bootloader.bin 0x8000 eczas-mini-$V-partitions.bin 0xe000 eczas-mini-$V-boot_app0.bin 0x10000 eczas-mini-$V.bin
+          \`\`\`
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$V" --notes-file notes.md --generate-notes
+
+  pages:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make the web flasher site with all releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/mksite.py
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -24,7 +24,7 @@ The picture shows the radio with a BB Antenna loop. The clock is synchronized to
 ## Hardware
 
 - ATS-Mini radio with ESP32-S3-WROOM-1 N16R8 and SI4732-A10.
-- A long-wave antenna for 225 kHz.
+- A long-wave antenna for 225 kHz. See [Antenna](#antenna).
 - The "1-pin mod". The firmware does not operate without it. Radios of hardware revision V4 and later have it from the factory. Earlier revisions need it.
 
 ### 1-pin mod
@@ -39,15 +39,38 @@ Do this procedure only on a radio earlier than revision V4.
 
 ![1-pin mod: the brown wire connects SI4732 LOUT to IO11 of the ESP32-S3 module](docs/1-pin-mod.jpg)
 
+### Antenna
+
+This coupled loop antenna is tuned to 225 kHz. It gives good reception of e-Czas.
+
+- Drawing with dimensions, parts list and notes: [loop-antenna-225kHz-drawing.pdf](docs/antenna/loop-antenna-225kHz-drawing.pdf)
+- Coil former for a 3D printer (PLA): [antenna-former.stl](docs/antenna/antenna-former.stl)
+
+1. Print the coil former.
+2. Wind L1 (113 turns) and L2 (25 turns) with enamelled copper wire 0.25 mm. Wind the two coils in the same direction.
+3. Connect C1 (330 pF) and C2 (47 pF) in parallel across L1. Use C0G/NP0 capacitors. Do not connect L1 to the radio.
+4. Connect L2 to the SMA plug. Keep the leads shorter than 8 cm.
+5. Put the antenna on a flat side. Point the plane of the turns to the transmitter in Solec Kujawski. Turn it by up to 30 degrees for the best SNR.
+
 ## Build and install
 
-1. Install `arduino-cli` and the `esp32` core.
-2. Run `make deps`. This installs the libraries.
+1. Install `arduino-cli`.
+2. Run `make deps`. This installs the `esp32` core 3.3.3 and the libraries.
 3. Run `make build`.
 4. Connect the radio to USB.
 5. Run `make upload`. The default port is `/dev/ttyACM0`. Use `PORT=...` for a different port.
 
 `make DEBUG=1 build` adds the remote control and the screenshot function for `tools/remote.py`.
+
+### Web flasher
+
+Open https://consi.github.io/eczas-mini/ in Chrome or Edge on a computer. Connect the radio to USB.
+
+1. Press `Select Serial Port` and select the radio.
+2. Select the version. The latest version is selected.
+3. Press `Flash!`. The radio restarts into its bootloader. Select the port again and press `Flash!` again.
+
+The flasher keeps the settings.
 
 ## Operation
 
@@ -98,9 +121,11 @@ The main screen also shows the estimated error of the clock and the signal quali
 
 ### USB serial
 
-- When the clock is synchronized, the radio sends `$GNRMC` and `$GNZDA` each second.
-- The rising edge of DCD marks the start of the second.
+- When the clock is synchronized, the radio sends `$GNRMC`, `$GNGGA` and `$GNZDA` each second.
+- The rising edge of DCD marks the start of the second. The sentences for that second follow 50 ms later.
 - The sentences show status `A` when the estimated error is less than 100 ms. If not, they show `V`.
+- With status `A`, the position is the centre of the locator square and the fix quality is 1. gpsd needs these fields to give the time to chronyd.
+  With status `V`, the position fields are empty and the fix quality is 0.
 - The baud rate setting has no effect.
 
 Host commands:
@@ -112,12 +137,31 @@ Host commands:
 | `T<us>` | Set the total delay. The radio changes the device calibration. |
 | `L<locator>` | Set the Maidenhead locator, for example `LJN99MT`. |
 | `D<ppm>` | Set the crystal error in ppm. |
+| `P<password>` | Set the password of the firmware update over WiFi, 8 to 32 characters. `P` alone switches the update off. The reply shows `ota=on` or `ota=off`, not the password. |
 
 End each command that has a value with a new line.
+The radio accepts a command only at the start of a line. It ignores lines that start with other characters, for example its own output.
+Thus a terminal with echo on cannot change the settings by accident.
+
+To use the radio as the time source of chronyd on Linux, install gpsd and copy the files in [docs/chronyd](docs/chronyd) to the paths in their first lines.
+The PPS sets the clock, and NMEA numbers the seconds. Keep NTP servers in chrony.conf as the backup.
 
 ### Connectivity
 
 The radio uses one radio link at a time. Select it in the settings, in `Connectivity`, row `Mode`: off, Bluetooth or WiFi.
+
+### Firmware update over WiFi
+
+The radio takes new firmware over WiFi. The update operates only in WiFi mode with a connection, and only with a password.
+
+1. In the settings, open `Connectivity`, row `Update over WiFi`. You can also send the serial command `P<password>` (see USB serial).
+2. Select `Set password`. The keyboard shows a random password. Change it or keep it, and press `OK`.
+   The row then shows the password. Select `off` to switch the update off.
+3. On the computer, put the password in the file `.ota-password`, or set `OTA_PASSWORD`.
+4. Run `make ota`. The default address is `eczas-mini.local`. Use `OTA_HOST=...` for a different address.
+
+During the transfer (about 30 s) the display and the knob do not operate. The time outputs continue.
+The radio restarts with the new firmware. If the transfer fails, the radio keeps the old firmware.
 
 ### NTP
 
@@ -224,6 +268,8 @@ To change or add a text:
 | `src/Eczas.*` | Reception control, delay settings, signal quality. |
 | `src/Discipline.*` | Clock: offset and crystal error from the frames. |
 | `src/SerialOut.*` | NMEA and PPS on USB. |
+| `src/Ota.*` | Firmware update over WiFi. |
+| `src/Restart.*` | Restart that the USB host sees. |
 | `src/NtpServer.*` | NTP server: unicast, broadcast, multicast. |
 | `src/Conn.*` | Selection of the radio link: off, Bluetooth, WiFi. |
 | `src/WifiMgr.*` | WiFi connection, IPv4 and IPv6 settings. |

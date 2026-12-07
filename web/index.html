@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eCzas-mini Web Flasher</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --bg: #ffffff; --muted: #6e6e73; --line: #d2d2d7; --accent: #b25b00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #f5f5f7; --bg: #161617; --muted: #a1a1a6; --line: #424245; --accent: #ff9f0a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 360px; margin: 12vh auto 0; padding: 0 16px; display: flex; flex-direction: column; gap: 14px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 10px; }
+  button, select { font: inherit; width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  button { cursor: pointer; }
+  button:disabled, select:disabled { opacity: .5; cursor: default; }
+  #flash { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--muted); }
+  #status { min-height: 1.4em; margin: 0; font-size: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>eCzas-mini Web Flasher</h1>
+  <button id="port">Select Serial Port</button>
+  <label>Select version
+    <select id="version"></select>
+  </label>
+  <button id="flash">Flash!</button>
+  <p id="status"></p>
+</main>
+<script type="module">
+import { ESPLoader, Transport } from "https://unpkg.com/esptool-js@0.7.1/bundle.js";
+
+// Parts of a release and their flash addresses. The settings (NVS at 0x9000) stay.
+const FILES = [
+  ["bootloader.bin", 0x0],
+  ["partitions.bin", 0x8000],
+  ["boot_app0.bin", 0xe000],
+  ["firmware.bin", 0x10000],
+];
+
+const $ = (id) => document.getElementById(id);
+const portBtn = $("port"), versionSel = $("version"), flashBtn = $("flash");
+const status = (text) => { $("status").textContent = text; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let port = null;
+
+function busy(on) {
+  portBtn.disabled = versionSel.disabled = flashBtn.disabled = on;
+}
+
+async function loadReleases() {
+  try {
+    const res = await fetch("releases.json", { cache: "no-store" });
+    const { releases } = await res.json();
+    for (const r of releases) versionSel.add(new Option(r.version, r.version));
+    if (!releases.length) status("No releases yet.");
+  } catch {
+    status("The release list is not available.");
+  }
+}
+
+// A running eczas-mini restarts into its bootloader when the port opens at 1200 baud.
+// Then the USB device changes and the port must be selected again.
+// Returns true if the port disconnected (the radio restarted).
+async function enterBootloader(p) {
+  let gone = false;
+  const onGone = (e) => { if (e.target === p) gone = true; };
+  navigator.serial.addEventListener("disconnect", onGone);
+  try {
+    await p.open({ baudRate: 1200 });
+    await sleep(300);
+    await p.close();
+    for (let i = 0; i < 30 && !gone; i++) await sleep(100);
+  } finally {
+    navigator.serial.removeEventListener("disconnect", onGone);
+  }
+  return gone;
+}
+
+async function fetchRelease(version) {
+  const parts = [];
+  for (const [name, address] of FILES) {
+    const res = await fetch(`firmware/${version}/${name}`);
+    if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`);
+    parts.push({ data: new Uint8Array(await res.arrayBuffer()), address });
+  }
+  return parts;
+}
+
+portBtn.addEventListener("click", async () => {
+  try {
+    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    status("Port selected.");
+  } catch {
+    // the user closed the chooser
+  }
+});
+
+flashBtn.addEventListener("click", async () => {
+  if (!port) { status("Select a serial port first."); return; }
+  const version = versionSel.value;
+  if (!version) return;
+  busy(true);
+  let transport = null;
+  try {
+    status("Starting the bootloader");
+    if (await enterBootloader(port)) {
+      port = null;
+      status("Select the serial port again, then press Flash!");
+      return;
+    }
+    status("Downloading " + version);
+    const fileArray = await fetchRelease(version);
+    const sizes = fileArray.map((f) => f.data.length);
+    const total = sizes.reduce((a, b) => a + b, 0);
+
+    status("Connecting");
+    transport = new Transport(port, false);
+    const loader = new ESPLoader({
+      transport,
+      baudrate: 921600,
+      terminal: { clean() {}, writeLine() {}, write() {} },
+    });
+    await loader.main();
+    await loader.writeFlash({
+      fileArray,
+      flashMode: "dio",
+      flashFreq: "80m",
+      flashSize: "16MB",
+      eraseAll: false,
+      compress: true,
+      reportProgress: (i, written, size) => {
+        const before = sizes.slice(0, i).reduce((a, b) => a + b, 0);
+        const done = before + (size ? sizes[i] * written / size : 0);
+        status(`Writing ${Math.floor(100 * done / total)} %`);
+      },
+    });
+    await loader.after("hard_reset");
+    status(`Done. The radio starts version ${version}.`);
+  } catch (e) {
+    status("Error: " + (e && e.message ? e.message : e));
+  } finally {
+    if (transport) { try { await transport.disconnect(); } catch {} }
+    busy(false);
+  }
+});
+
+if (!("serial" in navigator)) {
+  busy(true);
+  status("This browser cannot use serial ports. Use Chrome or Edge on a computer.");
+} else {
+  loadReleases();
+}
+</script>
+</body>
+</html>

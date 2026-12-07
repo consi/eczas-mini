@@ -15,7 +15,7 @@ enum MRow : uint8_t { M_CONN, M_ALARMS, M_ZONE, M_LANG, M_THEME, M_LOC, M_CAL, M
 
 // All rows of the connectivity page. The mode (off, Bluetooth, WiFi) and the settings
 // select the rows that the page shows.
-enum CRow : uint8_t { C_MODE, C_STATUS, C_NETWORK, C_PASSWORD, C_V4, C_V6, C_NTP, C_PSAVE, C_FORGET,
+enum CRow : uint8_t { C_MODE, C_STATUS, C_NETWORK, C_PASSWORD, C_V4, C_V6, C_NTP, C_PSAVE, C_OTA, C_FORGET,
                       C_BT_SERVER, C_BT_SETTER, C_BT_INTERVAL, C_BT_NOW, C_BT_LAST };
 // Rows of its sub-pages (IPv4, IPv6, NTP) and of the screen page. The address rows of IPv4
 // show only with a static address.

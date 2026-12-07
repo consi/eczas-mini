@@ -13,6 +13,8 @@
 #include "Eczas.h"
 #include "Fonts.h"
 #include "NtpServer.h"
+#include "Ota.h"
+#include "Restart.h"
 #include "Prefs.h"
 #include "Radio.h"
 #include "SerialOut.h"
@@ -47,7 +49,13 @@ void uiFitHook(const char *s, int w, int maxW);
 namespace ui {
 namespace {
 
-#define ECZAS_VERSION "0.5.0"
+// Firmware version: src/Version.h, made by "make" from the git tag. Builds without it say "dev".
+#if __has_include("Version.h")
+#include "Version.h"
+#endif
+#ifndef ECZAS_VERSION
+#define ECZAS_VERSION "dev"
+#endif
 
 TFT_eSPI tft;
 TFT_eSprite spr(&tft);
@@ -672,10 +680,15 @@ void drawText() {
   // entry field: the end of the text that fits, then a cursor
   g->drawRoundRect(4, 23, kW - 8, 22, 3, kFaint);
   setFont(2);
-  int start = 0;
-  while (g->textWidth(tx.buf + start) > kW - 28) start++;
-  text(tx.buf + start, 10, 26, 2, kWhite);
-  int cx = 10 + textW(tx.buf + start, 2) + 1;
+  // A long text scrolls: then a "<" at the left edge marks the hidden start, and the text moves
+  // right to keep a gap to the "<". The right end stays at the same place.
+  int start = 0, tx0 = 10;
+  if (g->textWidth(tx.buf) > kW - 28) {
+    tx0 = 16;
+    while (g->textWidth(tx.buf + start) > kW - 34) start++;
+  }
+  text(tx.buf + start, tx0, 26, 2, kWhite);
+  int cx = tx0 + textW(tx.buf + start, 2) + 1;
   g->fillRect(cx, 40, 7, 2, kAmber);
   if (start) text("<", 0, 26, 1, kDim);
 
@@ -1288,7 +1301,7 @@ void volumeExtra(char *buf, size_t n) {
 }
 
 void saveCal(int32_t v) { eczas::setCalUs(v); } // receiver delay in microseconds
-void doRestart() { ESP.restart(); }
+void doRestart() { restart::now(); }
 
 // Restarts into the ROM USB bootloader. Then flashing needs no BOOT button. It also works
 // when the USB port of the firmware does not.
@@ -1385,6 +1398,7 @@ void buildConnRows() {
     connRows[n++] = C_V6;
     connRows[n++] = C_NTP;
     connRows[n++] = C_PSAVE;
+    connRows[n++] = C_OTA;
     if (wifimgr::hasCredentials()) connRows[n++] = C_FORGET;
   } else if (conn::mode() == conn::Mode::Bluetooth) {
     connRows[n++] = C_STATUS;
@@ -1452,6 +1466,23 @@ void connRow(int i, Row &r) {
       strcpy(r.label, T(S_PSAVE));
       strcpy(r.value, wifimgr::powerSave() ? T(S_PSAVE_ON) : T(S_PSAVE_OFF));
       break;
+    case C_OTA: { // the value shows the password, so the user can copy it to "make ota"
+      strcpy(r.label, T(S_OTA));
+      snprintf(r.value, sizeof(r.value), "%s", ota::password()[0] ? ota::password() : T(S_OFF));
+      // A long password does not fit next to the label: shorten it and end it with "..".
+      // The keyboard (press the row, then the password option) shows the whole password.
+      int room = (kW - 12) - (10 + textW(r.label, 2)) - 12;
+      int len = (int)strlen(r.value);
+      if (textW(r.value, 2) > room) {
+        while (len > 1) {
+          r.value[--len] = 0;
+          char t[sizeof(r.value) + 2];
+          snprintf(t, sizeof(t), "%s..", r.value);
+          if (textW(t, 2) <= room) { snprintf(r.value, sizeof(r.value), "%s", t); break; }
+        }
+      }
+      break;
+    }
     case C_FORGET: strcpy(r.label, T(S_FORGET)); break;
     case C_BT_SERVER: {
       strcpy(r.label, T(S_BT_SERVER));
@@ -1683,6 +1714,18 @@ void inputConn(const In &in) {
     case C_V6: v6Ls = ListState(); v6Ls.sel = 1; push(P_V6); break;
     case C_NTP: ntpLs = ListState(); ntpLs.sel = 1; push(P_NTP); break;
     case C_PSAVE: wifimgr::setPowerSave(!wifimgr::powerSave()); break;
+    case C_OTA:
+      snprintf(ch.name[0], sizeof(ch.name[0]), "%s", T(S_OFF));
+      snprintf(ch.name[1], sizeof(ch.name[1]), "%s", T(S_OTA_SET));
+      openChoice(T(S_OTA), 2, ota::password()[0] ? 1 : 0, [](int i) {
+        if (i == 0) { ota::setPassword(""); return; }
+        // The keyboard starts with the current password, or with a random one when the update is off.
+        static char init[ota::kMaxLen + 1];
+        if (ota::password()[0]) snprintf(init, sizeof(init), "%s", ota::password());
+        else ota::suggest(init, sizeof(init));
+        openText(T(S_OTA_PW_T), init, ota::kMinLen, ota::kMaxLen, [](const char *pw) { ota::setPassword(pw); });
+      });
+      break;
     case C_FORGET: {
       static char q[128];
       snprintf(q, sizeof(q), T(S_FORGET_Q_FMT), wifimgr::ssid());

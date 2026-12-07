@@ -14,3 +14,12 @@ __pycache__/
 *.swp
 *~
 .DS_Store
+
+# firmware update password for "make ota"
+.ota-password
+
+# made by "make" from the git tag
+src/Version.h
+
+# web flasher site made by tools/mksite.py
+_site/

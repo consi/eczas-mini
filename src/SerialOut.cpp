@@ -2,13 +2,16 @@
 #include "Battery.h"
 #include "Discipline.h"
 #include "Eczas.h"
+#include "Ota.h"
 
 #include <Arduino.h>
 #include <esp_timer.h>
 #include <esp_system.h>
+#include <math.h>
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "tusb.h"
 
@@ -23,6 +26,12 @@
 //
 // The TinyUSB build of the core does not include tud_cdc_n_notify_uart_state().
 // Thus dcdSet() sends the SERIAL_STATE notification directly with usbd_edpt_xfer().
+// Older cores spell the TinyUSB endpoint size macro CFG_TUD_ENDOINT_SIZE. Newer cores use
+// CFG_TUD_ENDPOINT_SIZE. Accept both.
+#ifndef CFG_TUD_ENDOINT_SIZE
+#define CFG_TUD_ENDOINT_SIZE CFG_TUD_ENDPOINT_SIZE
+#endif
+
 namespace {
 constexpr uint8_t kCdcNotifyEp = 0x81;
 const uint8_t kConfigDescriptor[TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN] = {
@@ -52,6 +61,11 @@ namespace serialout {
 namespace {
 
 constexpr uint32_t kPpsWidthMs = 100; // time that DCD stays on for each pulse
+// Time from the edge to the NMEA text. The text must arrive clearly after its pulse.
+// USB sends DCD (interrupt endpoint) and the text (bulk endpoint) separately. When the two left
+// together, the text sometimes arrived first, and gpsd then gave the pulse the next second.
+// GPS receivers also send the text some time after the pulse.
+constexpr uint32_t kNmeaDelayMs = 50;
 
 uint32_t ppsCount = 0;     // number of PPS pulses sent
 int64_t lastEdgeErrUs = 0; // delay of the last edge after its planned time, microseconds
@@ -82,22 +96,51 @@ uint8_t nmeaChecksum(const char *s) {
 // Largest estimated clock error for which the sentences say "valid", microseconds.
 constexpr int32_t kValidUs = 100000;
 
-// Write $GNRMC and $GNZDA for the UTC second `epoch` into `buf`. Return the text length.
-// The position fields are empty, as in the output of a timing receiver.
-// If `valid` is false, $GNRMC has status V and mode N, as a GPS without a fix.
-int buildNmea(char *buf, uint32_t epoch, bool valid) {
+// Write one angle as NMEA "ddmm.mmmmm,H" (latitude, degDigits 2) or "dddmm.mmmmm,H"
+// (longitude, degDigits 3). `pos` and `neg` are the hemisphere letters.
+void nmeaAngle(char *out, size_t size, double deg, int degDigits, char pos, char neg) {
+  char h = deg < 0 ? neg : pos;
+  if (deg < 0) deg = -deg;
+  long scaled = lround(deg * 60.0 * 100000.0); // 1e-5 minutes
+  long d = scaled / (60L * 100000L);
+  long m = scaled % (60L * 100000L);
+  snprintf(out, size, "%0*ld%02ld.%05ld,%c", degDigits, d, m / 100000L, m % 100000L, h);
+}
+
+// Append "$<body>*CS\r\n" to `buf` at `n`. Return the new length.
+int nmeaAppend(char *buf, int n, int size, const char *body) {
+  int w = snprintf(buf + n, size - n, "$%s*%02X\r\n", body, nmeaChecksum(body));
+  return w > 0 && n + w < size ? n + w : n;
+}
+
+// Write $GNRMC, $GNGGA and $GNZDA for the UTC second `epoch` into `buf`. Return the text length.
+// If `valid` is true, the position is the centre of the locator square and the fix quality is 1.
+// gpsd gives time to chronyd only with a fix, thus the sentences carry this fixed position.
+// If `valid` is false, the position fields are empty, $GNRMC has status V and mode N,
+// and $GNGGA has quality 0, as a GPS without a fix.
+int buildNmea(char *buf, int size, uint32_t epoch, bool valid) {
   time_t t = (time_t)epoch;
   struct tm tm;
   gmtime_r(&t, &tm);
+  char lat[24] = ",", lon[24] = ",";
+  if (valid) {
+    double la, lo;
+    eczas::position(la, lo);
+    nmeaAngle(lat, sizeof(lat), la, 2, 'N', 'S');
+    nmeaAngle(lon, sizeof(lon), lo, 3, 'E', 'W');
+  }
   int n = 0;
-  char body[96];
-  snprintf(body, sizeof(body), "GNRMC,%02d%02d%02d.00,%c,,,,,,,%02d%02d%02d,,,%c",
-           tm.tm_hour, tm.tm_min, tm.tm_sec, valid ? 'A' : 'V', tm.tm_mday, tm.tm_mon + 1, (tm.tm_year + 1900) % 100,
-           valid ? 'A' : 'N');
-  n += snprintf(buf + n, 110, "$%s*%02X\r\n", body, nmeaChecksum(body));
+  char body[112];
+  snprintf(body, sizeof(body), "GNRMC,%02d%02d%02d.00,%c,%s,%s,,,%02d%02d%02d,,,%c",
+           tm.tm_hour, tm.tm_min, tm.tm_sec, valid ? 'A' : 'V', lat, lon, tm.tm_mday, tm.tm_mon + 1,
+           (tm.tm_year + 1900) % 100, valid ? 'A' : 'N');
+  n = nmeaAppend(buf, n, size, body);
+  snprintf(body, sizeof(body), "GNGGA,%02d%02d%02d.00,%s,%s,%d,00,,,M,,M,,",
+           tm.tm_hour, tm.tm_min, tm.tm_sec, lat, lon, valid ? 1 : 0);
+  n = nmeaAppend(buf, n, size, body);
   snprintf(body, sizeof(body), "GNZDA,%02d%02d%02d.00,%02d,%02d,%04d,00,00",
            tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900);
-  n += snprintf(buf + n, 110, "$%s*%02X\r\n", body, nmeaChecksum(body));
+  n = nmeaAppend(buf, n, size, body);
   return n;
 }
 
@@ -108,28 +151,34 @@ void statusLine() {
   eczas::Stats es = eczas::stats();
   discipline::Stats ds = discipline::stats();
   Serial.printf("# state=%s radio=%d frames=%lu ok/%lu aided/%lu err/%lu other signal=%s tone=%.1fHz snr=%.0fdB lock=%d%% "
-                "ppm=%.2f err=%ldus est=%ldus edge=%ldus glitch=%lu tau=%ldus cal=%ldus loc=%s dist=%.0fkm bat=%.2fV up=%lus rst=%d\n",
+                "ppm=%.2f err=%ldus est=%ldus edge=%ldus glitch=%lu tau=%ldus cal=%ldus loc=%s dist=%.0fkm bat=%.2fV up=%lus rst=%d ota=%s\n",
                 discipline::stateName(), (int)radioOk, (unsigned long)es.framesOk, (unsigned long)es.framesAided,
                 (unsigned long)es.framesBad, (unsigned long)es.framesOther, eczas::qualityName(eczas::quality()),
                 es.toneHz, es.snrDb, (int)(es.coherence * 100.0f + 0.5f), discipline::ppm(), (long)ds.lastErrUs,
                 (long)discipline::estErrorUs(), (long)lastEdgeErrUs, (unsigned long)capture::stats().glitches,
                 (long)eczas::tauUs(), (long)eczas::calUs(), eczas::locator(),
                 eczas::distanceKm(), battery::volts(),
-                (unsigned long)(esp_timer_get_time() / 1000000), (int)esp_reset_reason());
+                (unsigned long)(esp_timer_get_time() / 1000000), (int)esp_reset_reason(), ota::enabled() ? "on" : "off");
 }
 
 // Read the remainder of a command line into `num`, for example "9300" from "T9300\n".
-// Stop at the line end, when `num` is full, or after 200 ms. Return true if there is text.
-bool readNumber(char *num, int size) {
+// Stop at the line end or after 200 ms. Return true if there is text.
+// A line longer than `num` is not valid: discard the rest of it (so that it cannot give commands)
+// and return an empty `num`. If `longLine` is given, it tells this case apart from an empty line.
+bool readNumber(char *num, int size, bool *longLine = nullptr) {
   int n = 0;
+  bool tooLong = false;
   uint32_t t0 = millis();
-  while (n < size - 1 && millis() - t0 < 200) {
+  while (millis() - t0 < 200) {
     if (!Serial.available()) { vTaskDelay(1); continue; }
     int d = Serial.read();
     if (d == '\n' || d == '\r') break;
-    num[n++] = (char)d;
+    if (n < size - 1) num[n++] = (char)d;
+    else tooLong = true;
   }
+  if (tooLong) n = 0;
   num[n] = 0;
+  if (longLine) *longLine = tooLong;
   return n > 0;
 }
 
@@ -141,39 +190,62 @@ bool readNumber(char *num, int size) {
 //   C<microseconds>   set the device calibration
 //   L<locator>        set the Maidenhead locator (grid square of the ats-mini), for example LJN99MT
 //   D<ppm>            set the crystal drift, for example D-33.5
-// Each command except 's' prints the new values. T and C ignore a value that is out of range.
+//   P<password>       set the password of the firmware update over WiFi (8 to 32 characters).
+//                     "P" alone switches the update off. The reply does not show the password.
+// Each command except 's' prints the new values. T, C and D ignore a value that is not a whole
+// number (a decimal number for D) or that is out of range.
+//
+// A command letter counts only at the start of a line: after a line end, after a one-letter
+// command, or at start. A line that starts with any other character is skipped to its end.
+// All output of this firmware starts with '$' or '#'. Thus a tty with echo on, which sends that
+// output back, cannot give commands. (Before this rule, the 'C' of "$GNRMC," set the calibration to 0.)
 void handleCommand(int c, uint64_t now) {
   static uint64_t lastStatus = 0;
+  static bool atLineStart = true;
   char num[16];
-  if (c == 's') { // At most one line each 500 ms: a tty with echo on sends this text back as commands.
+  char *end;
+  if (c == '\n' || c == '\r') { atLineStart = true; return; }
+  if (!atLineStart) return;
+  if (c == 's') { // At most one line each 500 ms.
     if (now - lastStatus > 500000ULL) { lastStatus = now; statusLine(); }
   } else if (c == 'T' || c == 'C') {
     if (readNumber(num, sizeof(num))) {
-      long v = atol(num);
-      if (v >= eczas::kCalMinUs && v <= eczas::kCalMaxUs) {
+      long v = strtol(num, &end, 10);
+      if (*end == 0 && v >= eczas::kCalMinUs && v <= eczas::kCalMaxUs) {
         if (c == 'T') eczas::setTauUs((int32_t)v);
         else eczas::setCalUs((int32_t)v);
       }
     }
     Serial.printf("# tau=%ldus cal=%ldus\n", (long)eczas::tauUs(), (long)eczas::calUs());
   } else if (c == 'L') {
-    bool ok = readNumber(num, sizeof(num)) && eczas::setLocator(num);
+    bool ok = readNumber(num, sizeof(num)) && strlen(num) == 6 && eczas::setLocator(num);
     Serial.printf("# loc=%s dist=%.0fkm tau=%ldus%s\n", eczas::locator(), eczas::distanceKm(), (long)eczas::tauUs(),
                   ok ? "" : " (not a valid locator)");
+  } else if (c == 'P') {
+    char pw[ota::kMaxLen + 2];
+    bool longLine;
+    bool ok = readNumber(pw, sizeof(pw), &longLine) ? ota::setPassword(pw)  // P<password>
+              : !longLine && ota::setPassword("");                           // P alone: off
+    // A too long line gives ok = false and changes nothing.
+    Serial.printf("# ota=%s%s\n", ota::enabled() ? "on" : "off", ok ? "" : " (not a valid password)");
   } else if (c == 'D') {
-    if (readNumber(num, sizeof(num))) discipline::setPpm(atof(num));
+    if (readNumber(num, sizeof(num))) {
+      double v = strtod(num, &end);
+      if (*end == 0 && end != num) discipline::setPpm(v);
+    }
     Serial.printf("# ppm=%.2f\n", discipline::ppm());
   }
 #ifdef ECZAS_DEBUG // "make DEBUG=1" build: keys that control the UI (tools/remote.py)
   else if (c == '+' || c == '-' || c == 'e' || c == 'h' || c == 'p' || c == 'a') ui::remote((char)c);
 #endif
+  else atLineStart = false; // not a command: skip the rest of the line
 }
 
 // Output task. While the clock is locked, it sends one PPS edge and the NMEA text each second.
 // Slow work (host commands, flash writes) runs only in the first 750 ms after an edge.
 // While the clock is not locked, the task only does the slow work.
 void task(void *) {
-  char nmea[128];
+  char nmea[256];
   int nmeaLen = 0;
   uint32_t nmeaFor = 0;
 
@@ -204,7 +276,7 @@ void task(void *) {
 
     if (nmeaFor != second) { // build the NMEA text one time, before the edge
       int32_t est = discipline::estErrorUs();
-      nmeaLen = buildNmea(nmea, second, est >= 0 && est < kValidUs);
+      nmeaLen = buildNmea(nmea, sizeof(nmea), second, est >= 0 && est < kValidUs);
       nmeaFor = second;
     }
     // Sleep until 2 ms before the edge, then in 1 ms steps until 1.5 ms before it.
@@ -220,12 +292,13 @@ void task(void *) {
     // Poll esp_timer without sleep until the edge. A sleep is not accurate to microseconds.
     while ((int64_t)esp_timer_get_time() < edge) { }
 
-    // The edge: set DCD, send the NMEA text, then clear DCD after the pulse width.
+    // The edge: set DCD. Send the NMEA text after kNmeaDelayMs, then clear DCD after the pulse width.
     lastEdgeErrUs = (int64_t)esp_timer_get_time() - edge;
     dcdSet(true);
     ppsCount++;
+    vTaskDelay(pdMS_TO_TICKS(kNmeaDelayMs));
     Serial.write((const uint8_t *)nmea, nmeaLen);
-    vTaskDelay(pdMS_TO_TICKS(kPpsWidthMs));
+    vTaskDelay(pdMS_TO_TICKS(kPpsWidthMs - kNmeaDelayMs));
     dcdSet(false);
   }
 }

@@ -171,7 +171,38 @@ void begin() {
   }
 }
 
+namespace {
+
+// A change of the receiver delay that the frame task did not apply to its data yet.
+portMUX_TYPE shiftMux = portMUX_INITIALIZER_UNLOCKED;
+int64_t pendingShiftUs = 0;
+
+// Apply a pending delay change to the stored frames (frame task only, before a new frame).
+// Each frame started deltaUs earlier: its esp_timer time is smaller and UTC - esp is larger.
+void applyShift() {
+  portENTER_CRITICAL(&shiftMux);
+  int64_t d = pendingShiftUs;
+  pendingShiftUs = 0;
+  portEXIT_CRITICAL(&shiftMux);
+  if (d == 0) return;
+  for (int i = 0; i < histN; i++) { hist[i].esp -= d; hist[i].off += d; }
+  lastFrameEsp -= d;
+  outEsp -= d;
+}
+
+} // namespace
+
+void shiftDelay(int32_t deltaUs) {
+  portENTER_CRITICAL(&mapMux);
+  map.off += deltaUs; // the clock moves now; the frame task moves the history before its next frame
+  portEXIT_CRITICAL(&mapMux);
+  portENTER_CRITICAL(&shiftMux);
+  pendingShiftUs += deltaUs;
+  portEXIT_CRITICAL(&shiftMux);
+}
+
 bool onFrame(uint32_t epoch, uint64_t espUs) {
+  applyShift();
   // The measurement: UTC of the frame start minus its esp_timer time.
   int64_t off = (int64_t)((uint64_t)epoch * 1000000ULL) - (int64_t)espUs;
 

@@ -263,7 +263,13 @@ void begin() {
   capture::begin(sink, onCaptureReset, nullptr);
 }
 
-void setCalUs(int32_t us) { cal = us; prefs::putInt("cal", cal); }
+// A new calibration moves the clock at once (discipline::shiftDelay), not over 30 minutes.
+void setCalUs(int32_t us) {
+  int32_t delta = us - cal;
+  cal = us;
+  prefs::putInt("cal", cal);
+  if (delta) discipline::shiftDelay(delta);
+}
 int32_t calUs() { return cal; }
 int32_t propUs() { return prop; }
 float distanceKm() { return distKm; }
@@ -282,8 +288,10 @@ bool setLocator(const char *s) {
   if (!locatorValid(s)) return false;
   for (int i = 0; i < 6; i++) loc[i] = (char)toupper(s[i]);
   loc[6] = 0;
+  int32_t oldProp = prop;
   applyLocator();
   prefs::putString("loc", loc);
+  if (prop != oldProp) discipline::shiftDelay(prop - oldProp); // the propagation delay changed
   return true;
 }
 

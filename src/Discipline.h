@@ -43,6 +43,12 @@ double ppm();
 // Set the crystal drift by hand, for example after a calibration against NTP.
 // The value goes to NVS. The clock uses it until the fit gives a better value.
 void setPpm(double ppm);
+// The receiver delay changed by deltaUs (calibration or locator). A larger delay means that
+// each frame started deltaUs earlier. The clock moves by deltaUs at once, and the stored
+// frame measurements move with it before the next frame. Without this, the fit over
+// 30 minutes of old frames would take that long to follow the new delay.
+// Any task can call it.
+void shiftDelay(int32_t deltaUs);
 // Write a changed drift to flash. A flash write stops the two cores for some
 // milliseconds. Thus the PPS task calls this immediately after an edge, not before one.
 void service();

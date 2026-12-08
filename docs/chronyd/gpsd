@@ -1,4 +1,5 @@
 # /etc/default/gpsd
-DEVICES="/dev/gps0"
+# /dev/pps0: kernel PPS (eczas-pps.service). gpsd gives it to chronyd as SHM 2.
+DEVICES="/dev/gps0 /dev/pps0"
 GPSD_OPTIONS="-n"
 USBAUTO="false"

@@ -106,15 +106,30 @@ def collect(args, out, loop=None):
     lock = threading.Lock()
 
     def pps_reader():
-        s = socket.create_connection(("127.0.0.1", 2947))
-        s.sendall(b'?WATCH={"enable":true,"json":true,"pps":true};\n')
-        s.settimeout(2)
-        buf = b""
+        # gpsd restarts when the radio comes back on USB: then connect again.
+        s, buf = None, b""
         while time.monotonic() < stop:
+            if s is None:
+                try:
+                    s = socket.create_connection(("127.0.0.1", 2947), timeout=2)
+                    s.sendall(b'?WATCH={"enable":true,"json":true,"pps":true};\n')
+                    buf = b""
+                except OSError:
+                    s = None
+                    time.sleep(2)
+                    continue
             try:
-                buf += s.recv(65536)
+                chunk = s.recv(65536)
             except socket.timeout:
                 continue
+            except OSError:
+                chunk = b""
+            if not chunk:  # gpsd closed the connection
+                s.close()
+                s = None
+                time.sleep(2)
+                continue
+            buf += chunk
             *lines, buf = buf.split(b"\n")
             for ln in lines:
                 if b'"PPS"' not in ln:
@@ -273,6 +288,7 @@ def analyze(rows, args):
     print(f"PPS interval jitter (host): std {statistics.pstdev(gaps) * 1e6:.0f} us")
 
     results = {}
+    lucky_by = {}
     extras = sorted({r[0] for r in rows} - {"pps", "radio", "cal", "tempus1", "tempus2"})
     for name in ("tempus1", "tempus2", *extras):
         if name in extras and name == extras[0]:
@@ -289,6 +305,7 @@ def analyze(rows, args):
         dmin = min(d for _, _, d in late)
         q20 = sorted(d for _, _, d in late)[len(late) // 5]
         lucky = [(t, l, d) for t, l, d in late if d <= q20]
+        lucky_by[name] = lucky
         med = statistics.median(l for _, l, _ in lucky)
         lo, hi = bootstrap_ci([t for t, _, _ in lucky], [l for _, l, _ in lucky])
         a, b = theil_sen([d for _, _, d in late], [l for _, l, _ in late])
@@ -309,6 +326,16 @@ def analyze(rows, args):
     lo = min(r[1] for r in tempus.values())
     hi = max(r[2] for r in tempus.values())
     path = min(r[4] for r in tempus.values()) / 2
+    # Frequency: the trend of the PPS lateness over the run is the frequency error that the
+    # drift fit of the radio leaves. Positive: the radio clock is slow (its edges come later and
+    # later), thus its ppm is too small by the trend: true ppm = ppm + trend.
+    trend = [(t, l) for name in ("tempus1", "tempus2") for t, l, d in lucky_by.get(name, [])]
+    freq = None
+    if len(trend) >= 20 and trend[-1][0] - trend[0][0] > 1800:
+        trend.sort()
+        step = max(1, len(trend) // 300)  # Theil-Sen is O(n^2): at most about 300 points
+        _, slope = theil_sen([t - trend[0][0] for t, _ in trend[::step]], [l for _, l in trend[::step]])
+        freq = slope
     for name in extras:
         if name in results:
             print(f"cross-check {name} - tempus: {(results[name][0] - allmed) * 1e6:+.0f} us "
@@ -337,6 +364,15 @@ def analyze(rows, args):
         new = args.cal + dev * 1e6
         print(f"device calibration: {args.cal} us -> {int(round(new / 10.0)) * 10} us   (serial command C<us>)")
     print(f"chronyd: PPS refclock offset {usb:.4f} (after the new calibration)")
+    if freq is not None:
+        span = (trend[-1][0] - trend[0][0]) / 3600
+        print(f"frequency: the PPS lateness changes by {freq * 1e9:+.1f} ns/s ({freq * 1e9:+.1f} ppb) over {span:.1f} h. "
+              f"The radio clock runs {'slow' if freq > 0 else 'fast'} by {abs(freq) * 1e6:.4f} ppm against tempus.")
+        if abs(freq) > 0.05e-6:
+            print(f"   crystal drift: status ppm= plus {freq * 1e6:+.3f} ppm (serial command D<ppm>); "
+                  f"the radio fit corrects this while locked, D matters for holdover")
+        else:
+            print("   the drift fit of the radio is good (less than 0.05 ppm): no D change necessary")
 
 
 def main():

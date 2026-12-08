@@ -1,0 +1,19 @@
+# /etc/systemd/system/eczas-pps.service   (then: systemctl enable --now eczas-pps)
+# Kernel PPS from the DCD line of the radio: /dev/gps0 -> /dev/pps0. The kernel time stamps
+# the rising edge. gpsd reads it from /dev/pps0 and gives it to chronyd (SHM 2).
+# When the radio comes back on USB (restart, update), this unit starts again with the new
+# device, and gpsd restarts to open the new /dev/pps0.
+[Unit]
+Description=Kernel PPS from the DCD line of the eczas-mini radio
+BindsTo=dev-gps0.device
+After=dev-gps0.device
+Before=gpsd.service
+
+[Service]
+ExecStart=/usr/sbin/ldattach -d PPS /dev/gps0
+ExecStartPost=/bin/sh -c "sleep 2; systemctl --no-block try-restart gpsd.service"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=dev-gps0.device

@@ -143,7 +143,7 @@ End each command that has a value with a new line.
 The radio accepts a command only at the start of a line. It ignores lines that start with other characters, for example its own output.
 Thus a terminal with echo on cannot change the settings by accident.
 
-To use the radio as the time source of chronyd on Linux, install gpsd and copy the files in [docs/chronyd](docs/chronyd) to the paths in their first lines.
+To use the radio as the time source of chronyd on Linux, install gpsd and copy the files in [docs/chronyd](docs/chronyd) to the paths in their first lines. Enable `eczas-pps.service`.
 The PPS sets the clock, and NMEA numbers the seconds. Keep NTP servers in chrony.conf as the backup.
 
 ### Connectivity

@@ -144,7 +144,7 @@ The radio accepts a command only at the start of a line. It ignores lines that s
 Thus a terminal with echo on cannot change the settings by accident.
 
 To use the radio as the time source of chronyd on Linux, install gpsd and copy the files in [docs/chronyd](docs/chronyd) to the paths in their first lines. Enable `eczas-pps.service`.
-The PPS sets the clock, and NMEA numbers the seconds. Keep NTP servers in chrony.conf as the backup.
+The PPS sets the clock, and NMEA numbers the seconds. The NTP servers of national time laboratories are the backup.
 
 ### Connectivity
 
@@ -228,15 +228,19 @@ When the clock is not synchronized, the sound is continuous and reception stops 
 
 The total delay is the device calibration plus the signal travel time.
 The radio calculates the travel time from the locator. The transmitter is in Solec Kujawski (JO93DA).
+The default calibration is 12610 us. It was measured on the radio of the author. Calibrate each radio.
 
-The procedure below is a "poor man's calibration". It compares the radio with NTP servers through the network and USB, and the result is not accurate.
-If you have a better time source, use it as the reference.
-
-To measure the device calibration:
+`tools/calibrate.py` measures the calibration through the network. Run it on the Linux computer that has the radio on USB, with gpsd and kernel PPS (see [docs/chronyd](docs/chronyd)).
 
 1. Wait for the state `LOCKED`.
-2. Run `sudo make verify`. The tool compares the PPS with the GUM NTP servers.
-3. Set the recommended value with `tools/verify_time.py --set-cal <us>` or in the settings.
+2. Run `sudo python3 tools/calibrate.py --cal <current cal> --duration 3600 --extra ptbtime1.ptb.de,bevtime1.metrologie.at,bevtime2.metrologie.at,ntp-p1.obspm.fr,time.nist.gov --csv cal.csv`.
+3. Set the result with the serial command `C<us>` or in the settings.
+
+The tool compares the PPS with tempus1 and tempus2 and with the other servers. It uses only the samples with the lowest network delay. The result "consensus" is the median over the server groups.
+The delay of each network path is not the same in the two directions. This error is different for each path, and the median removes much of it.
+Measured on the radio of the author: tempus alone gave a calibration about 3 ms lower than the consensus of 6 server groups.
+
+With `--loop`, the tool sets the calibration during the run and makes it more accurate each 5 minutes.
 
 ## Languages
 

@@ -1,0 +1,16 @@
+# /etc/chrony/sources.d/time-labs.sources
+# Backup for the radio PPS: national time laboratories (stratum 1) on different network paths.
+# GUM (Polish official time, the clock source of e-Czas)
+server tempus1.gum.gov.pl iburst
+server tempus2.gum.gov.pl iburst
+# PTB (Germany)
+server ptbtime1.ptb.de iburst
+server ptbtime2.ptb.de iburst
+server ptbtime3.ptb.de iburst
+# BEV (Austria)
+server bevtime1.metrologie.at iburst
+server bevtime2.metrologie.at iburst
+# Observatoire de Paris (France)
+server ntp-p1.obspm.fr iburst
+# NIST (USA)
+server time.nist.gov iburst

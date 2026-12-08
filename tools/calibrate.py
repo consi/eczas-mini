@@ -23,7 +23,11 @@ comparison uses values from the same few seconds, thus the host clock cancels.
      New calibration = current calibration + device error. chronyd PPS offset = USB latency.
   7. Radio NTP - PPS (no tempus) gives the bias of the radio NTP server plus the USB latency.
   8. --extra servers (for example the NTP servers of the internet provider, with a shorter
-     path) get the same analysis as a cross-check. They are not part of the result.
+     path) get the same analysis as a cross-check. They are not part of the tempus result.
+  9. Consensus: with tempus and 2 or more other server groups (servers of one domain are one
+     group, for example ptbtime1/2/3.ptb.de), the median over the groups gives a second result.
+     The asymmetry of each path is different, thus the median removes much of it. An asymmetry
+     that all paths share (the link of this computer) stays; its limit is half the lowest delay.
      --no-tempus collects only them, in a second run next to the main run; --analyze takes
      the CSV files of both runs.
 
@@ -58,8 +62,9 @@ def now():
     return time.time_ns() / 1e9
 
 
-def ntp_query(host, timeout=1.5):
-    """One NTP exchange. Returns (host time of the middle, server - host offset, delay) or None."""
+def ntp_query(host, timeout=1.5, max_stratum=15):
+    """One NTP exchange. Returns (host time of the middle, server - host offset, delay) or None.
+    A reply with a stratum above max_stratum (the server is not synchronized well) gives None."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(timeout)
     try:
@@ -71,7 +76,7 @@ def ntp_query(host, timeout=1.5):
         return None
     finally:
         s.close()
-    if len(d) < 48 or d[1] == 0:  # stratum 0: kiss-o'-death (for example RATE)
+    if len(d) < 48 or d[1] == 0 or d[1] > max_stratum:  # stratum 0: kiss-o'-death (RATE, INIT)
         return None
     ts = lambda o: struct.unpack("!I", d[o:o + 4])[0] - NTP_DELTA + struct.unpack("!I", d[o + 4:o + 8])[0] / 2 ** 32
     t2, t3 = ts(32), ts(40)
@@ -158,7 +163,7 @@ def collect(args, out, loop=None):
                 if slot == free[i % len(free)]:
                     hosts.append((h, h))
             for name, h in hosts:
-                r = ntp_query(h)
+                r = ntp_query(h, max_stratum=args.max_stratum if name in args.extra else 15)
                 if r:
                     out.append((name,) + r)
             n += 1
@@ -278,6 +283,16 @@ class Loop:
             self.since = now() + a.settle
 
 
+def group_of(name):
+    """Path group of a server: tempus1/2 are GUM, a host name gives its domain, an IP itself."""
+    if name in ("tempus1", "tempus2"):
+        return "gum.gov.pl"
+    parts = name.split(".")
+    if all(x.isdigit() for x in parts):
+        return name
+    return ".".join(parts[-3:]) if parts[-1] == "pl" and parts[-2] in ("gov", "com") else ".".join(parts[-2:])
+
+
 def analyze(rows, args):
     edges = sorted((h, k) for name, h, k, _ in rows if name == "pps")
     if len(edges) < 100:
@@ -363,6 +378,28 @@ def analyze(rows, args):
     if args.cal is not None:
         new = args.cal + dev * 1e6
         print(f"device calibration: {args.cal} us -> {int(round(new / 10.0)) * 10} us   (serial command C<us>)")
+
+    # Consensus over the path groups: the median of the group medians and of the group wedge values.
+    groups = {}
+    for name, r in results.items():
+        groups.setdefault(group_of(name), []).append(r)
+    if len(groups) >= 3:
+        g_med = {g: statistics.median(r[0] for r in v) for g, v in groups.items()}
+        g_wedge = {g: statistics.median(r[3] for r in v) for g, v in groups.items()}
+        c_med = statistics.median(g_med.values())
+        c_wedge = statistics.median(g_wedge.values())
+        c = (c_med + c_wedge) / 2
+        shared = min(r[4] for r in results.values()) / 2
+        print(f"\n===== consensus of {len(groups)} path groups =====")
+        for g in sorted(g_med, key=g_med.get):
+            print(f"   {g:22s} median {g_med[g] * 1e6:+7.0f} us, wedge {g_wedge[g] * 1e6:+7.0f} us")
+        print(f"PPS late vs UTC: median {c_med * 1e6:+.0f} us, wedge {c_wedge * 1e6:+.0f} us -> {c * 1e6:+.0f} us")
+        print(f"limit from an asymmetry that all paths share (link of this computer): +/- {shared * 1e3:.1f} ms")
+        cdev = c - usb
+        print(f"device late by {cdev * 1e6:+.0f} us (consensus) against {dev * 1e6:+.0f} us (tempus)")
+        if args.cal is not None:
+            new = args.cal + cdev * 1e6
+            print(f"device calibration (consensus): {args.cal} us -> {int(round(new / 10.0)) * 10} us")
     print(f"chronyd: PPS refclock offset {usb:.4f} (after the new calibration)")
     if freq is not None:
         span = (trend[-1][0] - trend[0][0]) / 3600
@@ -388,6 +425,8 @@ def main():
     ap.add_argument("--lucky-ms", type=float, default=1.0, help="loop: keep samples within this of the lowest delay")
     ap.add_argument("--port", default="/dev/gps0", help="loop: serial port of the radio")
     ap.add_argument("--extra", default="", help="comma-separated NTP servers for a cross-check (not in the result)")
+    ap.add_argument("--max-stratum", type=int, default=15,
+                    help="--extra servers: ignore replies with a higher stratum (1: only reference clocks)")
     ap.add_argument("--no-tempus", action="store_true", help="do not ask tempus (a second run next to the main run)")
     ap.add_argument("--csv", help="save the raw samples to this file")
     ap.add_argument("--analyze", metavar="CSV", nargs="+", help="analyze saved files, no measurement")
@@ -421,9 +460,18 @@ def main():
         collect(args, sink, loop)
         rows = sink.snapshot()
         if loop:
-            # The final analysis uses the last segment only (the current calibration).
-            rows = [r for r in rows if r[0] == "cal" or r[1] >= loop.since]
-            args.cal = loop.cal
+            # The final analysis uses the last segment (the current calibration). If the loop changed
+            # the calibration less than 20 minutes before the end, that segment is too short:
+            # then analyze the segment before the change, with its calibration.
+            changes = sorted(r for r in rows if r[0] == "cal")
+            if changes and now() - changes[-1][1] < 1200:
+                start = changes[-2][1] + args.settle if len(changes) > 1 else 0.0
+                args.cal = int(changes[-1][3])
+                print(f"the last change is less than 20 min old: analysis of the segment before it (cal {args.cal} us)")
+                rows = [r for r in rows if r[0] != "cal" and start <= r[1] < changes[-1][1]]
+            else:
+                rows = [r for r in rows if r[0] == "cal" or r[1] >= loop.since]
+                args.cal = loop.cal
     analyze(rows, args)
 
 

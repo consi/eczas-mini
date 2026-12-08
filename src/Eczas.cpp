@@ -24,11 +24,12 @@ namespace {
 Demod demod;
 
 // Receiver delay = calibration + propagation, in microseconds (us).
-// The defaults are for the unit and the location of the author. The total of 10300 us was
-// measured against tempus1.gum.gov.pl (2026-12-02) at JN99MT, 361 km from the transmitter.
-// Calibrate each unit again. Set the locator for each location.
+// The default calibration is for the unit of the author, measured 2026-12-08 with
+// tools/calibrate.py: the median of 7 independent network paths to national time servers
+// (GUM, BEV, PTB, Observatoire de Paris, NIST, Orange). tempus1/2 alone give about 3 ms less,
+// because of the asymmetry of their path. Calibrate each unit again. Set the locator for each location.
 constexpr double kTxLat = 53.0203, kTxLon = 18.2622; // Solec Kujawski mast, JO93DA
-constexpr int32_t kDefaultTotalUs = 10300;
+constexpr int32_t kDefaultCalUs = 12610;
 char loc[7] = "JN99MT"; // always a valid locator: this default or a checked one
 int32_t cal = 0, prop = 0;
 float distKm = 0.0f;
@@ -243,21 +244,22 @@ void sink(const float *x, int n, uint64_t absIdx0, void *) {
 
 void begin() {
   // Load the locator and the calibration from the stored settings.
-  bool haveCal = false;
-  int32_t oldTau = kDefaultTotalUs;
+  bool haveCal = false, haveTau = false;
+  int32_t oldTau = 0;
   char stored[7] = "";
   Preferences p;
   if (prefs::open(p)) {
     p.getString("loc", stored, sizeof(stored));
     haveCal = p.isKey("cal");
     cal = p.getInt("cal", 0);
-    oldTau = p.getInt("tau", kDefaultTotalUs); // old key: the total delay as one number
+    haveTau = p.isKey("tau");
+    oldTau = p.getInt("tau", 0); // old key: the total delay as one number
     p.end();
   }
   if (locatorValid(stored)) strcpy(loc, stored);
   applyLocator();
-  // If there is no calibration, calculate it from the total delay and store it.
-  if (!haveCal) { cal = oldTau - prop; prefs::putInt("cal", cal); }
+  // If there is no calibration: take it from the old total delay, else the default. Store it.
+  if (!haveCal) { cal = haveTau ? oldTau - prop : kDefaultCalUs; prefs::putInt("cal", cal); }
   demod.setFrameCallback(onFrame, nullptr);
   demod.setAidedCallback(onAided, nullptr);
   capture::begin(sink, onCaptureReset, nullptr);
